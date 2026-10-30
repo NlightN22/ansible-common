@@ -212,6 +212,17 @@
           )
       }}
 
+- name: Build 3x-ui OpenWrt required access WAN deny list
+  ansible.builtin.set_fact:
+    openwrt_xp2p_three_x_ui_wan_deny_routes: >-
+      {{
+        internet_access_policy
+        | default({'layers': []})
+        | ansible_common.core.internet_access_policy_wan_deny_routes(
+            openwrt_xp2p_three_x_ui_required_access_layers
+          )
+      }}
+
 - name: Build 3x-ui OpenWrt proxy route safety context
   ansible.builtin.set_fact:
     openwrt_xp2p_three_x_ui_endpoint_hostnames: >-
@@ -297,6 +308,17 @@
         | selectattr('service', 'defined')
         | list
         | length == openwrt_xp2p_three_x_ui_proxy_routes | length
+      - >-
+        openwrt_xp2p_three_x_ui_wan_deny_routes
+        | map(attribute='ipv4_cidrs', default=[])
+        | flatten
+        | select('match', '^[0-9.]+/[0-9]+$')
+        | list
+        | length
+        == openwrt_xp2p_three_x_ui_wan_deny_routes
+        | map(attribute='ipv4_cidrs', default=[])
+        | flatten
+        | length
       - >-
         openwrt_xp2p_three_x_ui_proxy_routes
         | map('ansible_common.core.internet_access_policy_routing_route_ready')

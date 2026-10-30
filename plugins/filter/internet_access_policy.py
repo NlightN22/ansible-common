@@ -86,6 +86,23 @@ def internet_access_policy_proxy_routes(policy: Any, layers: Any = None, outboun
     return routes
 
 
+def internet_access_policy_wan_deny_routes(policy: Any, layers: Any = None) -> list[dict[str, Any]]:
+    """Return IPv4 destinations that LAN policy must never send through WAN."""
+    routes: list[dict[str, Any]] = []
+    for resource in internet_access_policy_resources(policy, layers):
+        if not resource.get("deny_wan_egress", False) or resource.get("lifecycle") == "disabled":
+            continue
+        cidrs = resource.get("ipv4_cidrs", [])
+        if cidrs:
+            routes.append(
+                {
+                    "service": resource.get("resource_id"),
+                    "ipv4_cidrs": cidrs,
+                }
+            )
+    return routes
+
+
 def internet_access_policy_routing_route_ready(route: Any) -> bool:
     if not isinstance(route, dict):
         return False
@@ -99,5 +116,6 @@ class FilterModule:
         return {
             "internet_access_policy_resources": internet_access_policy_resources,
             "internet_access_policy_proxy_routes": internet_access_policy_proxy_routes,
+            "internet_access_policy_wan_deny_routes": internet_access_policy_wan_deny_routes,
             "internet_access_policy_routing_route_ready": internet_access_policy_routing_route_ready,
         }

@@ -264,6 +264,37 @@
     nft add element inet fw4 "$private_set_name" { {% for cidr in ((openwrt_xp2p_three_x_ui_routing.intercept.private_cidrs | default(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "127.0.0.0/8"])) + (openwrt_xp2p_three_x_ui_routing.intercept.local_destination_exclusions | default([]))) %}{{ cidr }}{% if not loop.last %}, {% endif %}{% endfor %} }
   changed_when: true
 
+- name: Apply required internet access LAN WAN egress guards
+  ansible.builtin.raw: |
+    set -eu
+    changed=false
+    {% for route in openwrt_xp2p_three_x_ui_wan_deny_routes %}
+    {% for cidr in route.ipv4_cidrs %}
+    rule_name='internet_access_deny_wan_{{ route.service | regex_replace("[^A-Za-z0-9_]", "_") }}_{{ cidr | regex_replace("[^A-Za-z0-9_]", "_") }}'
+    if [ "$(uci -q get "firewall.${rule_name}" 2>/dev/null || true)" != rule ]; then
+      uci set "firewall.${rule_name}=rule"
+      changed=true
+    fi
+    for option in name="Internet access deny WAN {{ route.service }} {{ cidr }}" family=ipv4 src=lan dest=wan dest_ip="{{ cidr }}" mark='!{{ openwrt_xp2p_three_x_ui_routing.intercept.fwmark | default("0x66") }}/0xffffffff' target=REJECT enabled=1; do
+      key="${option%%=*}"
+      value="${option#*=}"
+      if [ "$(uci -q get "firewall.${rule_name}.${key}" 2>/dev/null || true)" != "$value" ]; then
+        uci set "firewall.${rule_name}.${key}=$value"
+        changed=true
+      fi
+    done
+    {% endfor %}
+    {% endfor %}
+    if [ "$changed" = true ]; then
+      uci commit firewall
+      /etc/init.d/firewall reload
+      echo changed=true
+    else
+      echo changed=false
+    fi
+  register: openwrt_xp2p_three_x_ui_wan_egress_guard_apply
+  changed_when: "'changed=true' in openwrt_xp2p_three_x_ui_wan_egress_guard_apply.stdout"
+
 - name: Apply 3x-ui OpenWrt LAN intercept policy route
   ansible.builtin.raw: |
     set -eu
