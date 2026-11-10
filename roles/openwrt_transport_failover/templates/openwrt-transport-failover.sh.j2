@@ -35,7 +35,18 @@ trap 'rmdir "$lock_dir" 2>/dev/null || true' 0 1 2 3 15
 
 log() {
   logger -t "$log_tag" "$*"
-  printf '%s\n' "$*"
+}
+
+set_transition_barrier() {
+  section='openwrt_proxy_transition_barrier_early'
+  desired="$1"
+  [ "$(uci -q get "firewall.${section}" 2>/dev/null || true)" = include ] || return 1
+  current="$(uci -q get "firewall.${section}.enabled" 2>/dev/null || true)"
+  [ "$current" = "$desired" ] && return 0
+  uci set "firewall.${section}.enabled=$desired" || return 1
+  uci commit firewall || return 1
+  /etc/init.d/firewall reload || return 1
+  log "proxy-required destination transition barrier ${desired}"
 }
 
 intercept_disabled() {
@@ -99,6 +110,18 @@ socks_probe() {
     probe_index=$((probe_index + 1))
   done
   [ "$probe_successes" -ge "$required_successes" ]
+}
+
+verify_active_xray_outbound() {
+  active_tag="$(routing_active_xray_outbound)"
+  [ -n "$active_tag" ] || return 1
+{% for candidate in openwrt_transport_failover_candidates if candidate.type == 'xp2p_xray' %}
+  if [ "$active_tag" = '{{ candidate.outbound_tag }}' ]; then
+    socks_probe '{{ candidate.probes | default([]) | map(attribute="url") | join("|") }}' '{% for probe in candidate.probes | default([]) %}{{ probe.destination_ipv4 | default(['']) | first | default('') }}{% if not loop.last %}|{% endif %}{% endfor %}' '{% for probe in candidate.probes | default([]) %}{{ ('ip:' ~ probe.expected_public_ip) if probe.expected_public_ip is defined else (('status:' ~ probe.expected_status) if probe.expected_status is defined else '') }}{% if not loop.last %}|{% endif %}{% endfor %}' '{{ candidate.probe_policy.required_successes | default(1) | int }}'
+    return $?
+  fi
+{% endfor %}
+  return 1
 }
 
 wan_probe() {
@@ -266,14 +289,20 @@ switch_routing_outbound() {
   [ "$current_tag" = "$desired_tag" ] && return 0
   [ -f "$routing_file" ] || return 1
   [ -f "$backup_file" ] || cp -p "$routing_file" "$backup_file"
-  rollback_file="${routing_file}.failover-rollback.$$"
+  rollback_file="${state_file}.routing-rollback.$$"
+  mkdir -p "$(dirname "$rollback_file")"
+  set_transition_barrier 1 || return 1
   cp -p "$routing_file" "$rollback_file"
   if ! "$route_control_helper" replace-xray-outbound "$routing_file" "$desired_tag" "$candidate_tags_json"; then
     rm -f "$rollback_file"
+    set_transition_barrier 0 || true
     return 1
   fi
   if ! xp2p client service restart >/dev/null 2>&1; then
     mv "$rollback_file" "$routing_file"
+    xp2p client service restart >/dev/null 2>&1 || true
+    sleep 30
+    verify_active_xray_outbound && set_transition_barrier 0 || true
     reconcile_state_with_routing
     return 1
   fi
@@ -282,6 +311,7 @@ switch_routing_outbound() {
     mv "$rollback_file" "$routing_file"
     xp2p client service restart >/dev/null 2>&1 || true
     sleep 30
+    verify_active_xray_outbound && set_transition_barrier 0 || true
     reconcile_state_with_routing
     return 1
   fi
@@ -290,12 +320,14 @@ switch_routing_outbound() {
     mv "$rollback_file" "$routing_file"
     xp2p client service restart >/dev/null 2>&1 || true
     sleep 30
+    verify_active_xray_outbound && set_transition_barrier 0 || true
     reconcile_state_with_routing
     return 1
   fi
   rm -f "$rollback_file"
   write_state "$desired_tag" 0 0
   log "switched managed Xray outbound to ${desired_tag}"
+  set_transition_barrier 0
 }
 
 disable_intercept_rule() {
@@ -323,6 +355,17 @@ select_transport() {
 if ! route_table_has_default; then
   disable_intercept_rule
   exit 0
+fi
+
+if [ "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.enabled 2>/dev/null || true)" = 1 ] &&
+   [ ! -d "$lock_dir" ]; then
+  log "transition barrier is active after an interrupted switch; verifying current outbound"
+  if verify_active_xray_outbound; then
+    set_transition_barrier 0 || exit 1
+    log "transition recovered; active outbound passed the configured SOCKS quorum"
+  else
+    exit 0
+  fi
 fi
 
 reconcile_state_with_routing
@@ -398,8 +441,6 @@ if [ "$selected_type" = xp2p_xray ]; then
       log "failed to switch managed Xray outbound to ${selected_tag}; intercept remains unchanged"
       exit 1
     }
-  else
-    log "transport check: ${selected_id} is healthy and remains active; no switch"
   fi
   [ "$restore_intercept_when_alive" = true ] && enable_intercept_rule
 elif [ "$selected_type" = wireguard ]; then
@@ -409,8 +450,6 @@ elif [ "$selected_type" = wireguard ]; then
     "$route_control_helper" set-route-interface "$selected_interface"
     write_state "$selected_interface" 0 0
     log "switched managed intercept route to WireGuard interface ${selected_interface}"
-  else
-    log "transport check: ${selected_id} is healthy and remains active; no switch"
   fi
   [ "$restore_intercept_when_alive" = true ] && enable_intercept_rule
 else

@@ -45,6 +45,17 @@
 
     log "soft rollback started"
 
+    find "$backup_dir" -type f -name '*.backup.absent' | while IFS= read -r absent_marker; do
+      [ -f "$absent_marker" ] || continue
+      target="${absent_marker#$backup_dir}"
+      target="${target%.backup.absent}"
+      if rm -f "$target"; then
+        log "removed $target because it was absent before apply"
+      else
+        log "failed to remove $target"
+      fi
+    done
+
     find "$backup_dir" -type f -name '*.backup' | while IFS= read -r backup; do
       [ -f "$backup" ] || continue
       target="${backup#$backup_dir}"
@@ -86,9 +97,14 @@
   ansible.builtin.raw: |
     path="{{ item }}"
     backup="{{ openwrt_rollback_backup_dir }}${path}.backup"
+    absent_marker="${backup}.absent"
     mkdir -p "$(dirname "$backup")"
     if [ -f "$path" ]; then
       cp -p "$path" "$backup"
+      rm -f "$absent_marker"
+    else
+      rm -f "$backup"
+      : > "$absent_marker"
     fi
   loop: "{{ openwrt_rollback_paths }}"
   changed_when: true

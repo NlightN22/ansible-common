@@ -14,6 +14,15 @@ ROUTE_CONTROL_TEMPLATE = (
 HEALTH_TASKS = (
     ROOT / "roles/transport_health/tasks/candidate.yml"
 ).read_text(encoding="utf-8")
+INTERCEPT_APPLY_TASKS = (
+    ROOT / "roles/three_x_ui_openwrt_routing/tasks/intercept_apply.yml"
+).read_text(encoding="utf-8")
+INTERCEPT_HEALTHCHECK_TASKS = (
+    ROOT / "roles/three_x_ui_openwrt_routing/tasks/healthcheck.yml"
+).read_text(encoding="utf-8")
+ROLLBACK_TASKS = (
+    ROOT / "roles/openwrt_rollback/tasks/main.yml"
+).read_text(encoding="utf-8")
 
 
 def test_failover_delegates_runtime_dataplane_changes_to_route_control():
@@ -46,6 +55,33 @@ def test_route_control_runtime_helper_owns_runtime_mutations():
 def test_transport_health_requires_specific_wireguard_peer():
     assert "endpoint.peer_public_key" in HEALTH_TASKS
     assert 'latest-handshakes "$peer_public_key"' in HEALTH_TASKS
+
+
+def test_anthropic_wan_guard_does_not_depend_on_packet_mark():
+    assert 'uci -q delete "firewall.${rule_name}.mark"' in INTERCEPT_APPLY_TASKS
+    assert 'dest_ip="$cidr" target=REJECT enabled=1' in INTERCEPT_APPLY_TASKS
+    assert 'test -z "$(uci -q get "firewall.${rule_name}.mark"' in INTERCEPT_HEALTHCHECK_TASKS
+    assert "WAN_EGRESS_GUARD_MARK_CONDITION_PRESENT" in INTERCEPT_HEALTHCHECK_TASKS
+    assert "position=chain-pre chain=forward" in INTERCEPT_APPLY_TASKS
+    assert "ip daddr %s counter reject" in INTERCEPT_APPLY_TASKS
+    assert 'openwrt_router.uplinks | selectattr("active") | map(attribute="interface") | first' in INTERCEPT_APPLY_TASKS
+    assert "early_guard" in INTERCEPT_HEALTHCHECK_TASKS
+    assert "reject with icmpx admin-prohibited" in INTERCEPT_HEALTHCHECK_TASKS
+    assert "reject with icmpx type admin-prohibited" not in INTERCEPT_HEALTHCHECK_TASKS
+    assert 'guard_line" -lt "$established_line' in INTERCEPT_HEALTHCHECK_TASKS
+
+
+def test_openwrt_rollback_removes_files_that_were_absent_before_apply():
+    assert 'absent_marker="${backup}.absent"' in ROLLBACK_TASKS
+    assert 'removed $target because it was absent before apply' in ROLLBACK_TASKS
+
+
+def test_three_x_ui_dat_refresh_can_be_skipped_during_narrow_routing_rollout():
+    apply_tasks = (
+        ROOT / "roles/three_x_ui_openwrt_routing/tasks/apply.yml"
+    ).read_text(encoding="utf-8")
+    sync_task = apply_tasks.split("- name: Sync 3x-ui OpenWrt routing dat files", 1)[1]
+    assert "openwrt_dat_sync" in sync_task.split("- name:", 1)[0]
 
 
 def test_terminal_direct_is_wan_fallback_not_active_xray_outbound(tmp_path):
