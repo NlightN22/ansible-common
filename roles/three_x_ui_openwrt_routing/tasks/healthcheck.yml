@@ -103,23 +103,66 @@
   changed_when: false
   failed_when: false
 
+- name: Initialize staged internet access CIDR healthcheck input
+  ansible.builtin.raw: "umask 077; : > /tmp/three-x-ui-openwrt-wan-cidrs-check.txt"
+  changed_when: false
+
+- name: Append staged internet access CIDR healthcheck input in bounded batches
+  ansible.builtin.raw: |
+    {% for entry in item %}
+    printf '%s %s\n' '{{ entry.0.service | regex_replace("[^A-Za-z0-9_]", "_") }}' '{{ entry.1 }}' >> /tmp/three-x-ui-openwrt-wan-cidrs-check.txt
+    {% endfor %}
+  loop: "{{ openwrt_xp2p_three_x_ui_wan_deny_routes | subelements('ipv4_cidrs') | batch(20) | list }}"
+  loop_control:
+    label: "{{ item | length }} CIDR entries"
+  changed_when: false
+
 - name: Check required internet access WAN egress guard state
   ansible.builtin.raw: |
     set -eu
-    {% for route in openwrt_xp2p_three_x_ui_wan_deny_routes %}
-    {% for cidr in route.ipv4_cidrs %}
-    rule_name='internet_access_deny_wan_{{ route.service | regex_replace("[^A-Za-z0-9_]", "_") }}_{{ cidr | regex_replace("[^A-Za-z0-9_]", "_") }}'
-    test "$(uci -q get "firewall.${rule_name}" 2>/dev/null || true)" = rule
-    test "$(uci -q get "firewall.${rule_name}.src" 2>/dev/null || true)" = lan
-    test "$(uci -q get "firewall.${rule_name}.dest" 2>/dev/null || true)" = wan
-    test "$(uci -q get "firewall.${rule_name}.dest_ip" 2>/dev/null || true)" = '{{ cidr }}'
-    test "$(uci -q get "firewall.${rule_name}.mark" 2>/dev/null || true)" = '!{{ openwrt_xp2p_three_x_ui_routing.intercept.fwmark | default("0x66") }}/0xffffffff'
-    nft -a list chain inet fw4 forward_lan | grep -F 'ip daddr {{ cidr }} meta mark !='
-    test "$(uci -q get "firewall.${rule_name}.target" 2>/dev/null || true)" = REJECT
-    test "$(uci -q get "firewall.${rule_name}.enabled" 2>/dev/null || true)" = 1
-    {% endfor %}
-    {% endfor %}
+    check_file=/tmp/three-x-ui-openwrt-wan-cidrs-check.txt
+    test -s "$check_file"
+    while read -r service cidr; do
+      [ -n "$service" ] && [ -n "$cidr" ] || continue
+      suffix="$(printf '%s' "$cidr" | tr -c 'A-Za-z0-9_' '_')"
+      rule_name="internet_access_deny_wan_${service}_${suffix}"
+      test "$(uci -q get "firewall.${rule_name}" 2>/dev/null || true)" = rule
+      test "$(uci -q get "firewall.${rule_name}.src" 2>/dev/null || true)" = lan
+      test "$(uci -q get "firewall.${rule_name}.dest" 2>/dev/null || true)" = wan
+      test "$(uci -q get "firewall.${rule_name}.dest_ip" 2>/dev/null || true)" = "$cidr"
+      test -z "$(uci -q get "firewall.${rule_name}.mark" 2>/dev/null || true)"
+      guard_rules="$(nft -a list chain inet fw4 forward_lan | grep -F "ip daddr $cidr" | grep -F 'jump reject_to_wan' || true)"
+      test -n "$guard_rules"
+      if printf '%s\n' "$guard_rules" | grep -F 'meta mark' >/dev/null; then
+        echo "WAN_EGRESS_GUARD_MARK_CONDITION_PRESENT cidr=$cidr"
+        exit 1
+      fi
+      test "$(uci -q get "firewall.${rule_name}.target" 2>/dev/null || true)" = REJECT
+      test "$(uci -q get "firewall.${rule_name}.enabled" 2>/dev/null || true)" = 1
+      test "$(uci -q get firewall.internet_access_wan_egress_guard_early.position 2>/dev/null || true)" = chain-pre
+      test "$(uci -q get firewall.internet_access_wan_egress_guard_early.chain 2>/dev/null || true)" = forward
+      test "$(uci -q get firewall.internet_access_wan_egress_guard_early.type 2>/dev/null || true)" = nftables
+      test "$(uci -q get firewall.internet_access_wan_egress_guard_early.enabled 2>/dev/null || true)" = 1
+      nft_path="$(uci -q get firewall.internet_access_wan_egress_guard_early.path 2>/dev/null || true)"
+      test -n "$nft_path" && test -f "$nft_path"
+      grep -F "ip daddr $cidr counter reject" "$nft_path" >/dev/null
+      early_guard="$(nft -a list chain inet fw4 forward | grep -F "ip daddr $cidr" | grep -F 'reject with icmpx admin-prohibited' || true)"
+      test -n "$early_guard"
+      guard_line="$(nft -a list chain inet fw4 forward | grep -n -F "ip daddr $cidr" | grep -F 'reject with icmpx admin-prohibited' | cut -d: -f1 | head -n1)"
+      established_line="$(nft -a list chain inet fw4 forward | grep -n -F 'ct state established,related accept' | head -n1 | cut -d: -f1)"
+      test -n "$guard_line" -a -n "$established_line"
+      test "$guard_line" -lt "$established_line"
+    done < "$check_file"
+    test "$(uci -q get firewall.openwrt_proxy_transition_destinations.name 2>/dev/null || true)" = openwrt_proxy_transition_destinations
+    test "$(uci -q get firewall.openwrt_proxy_transition_destinations.family 2>/dev/null || true)" = ipv4
+    test "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.type 2>/dev/null || true)" = nftables
+    test "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.position 2>/dev/null || true)" = chain-pre
+    test "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.chain 2>/dev/null || true)" = forward
+    test -f "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.path)"
+    grep -F 'reject with tcp reset' "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.path)" >/dev/null
+    test "$(uci -q get firewall.openwrt_proxy_transition_barrier_early.enabled 2>/dev/null || true)" = 0
     nft list table inet fw4 >/dev/null
+    rm -f "$check_file"
     echo WAN_EGRESS_GUARDS_OK
   register: openwrt_xp2p_three_x_ui_wan_egress_guard_healthcheck
   changed_when: false

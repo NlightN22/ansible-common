@@ -18,6 +18,7 @@
     xp2p_dat_refresh_cache_dir: "{{ openwrt_xp2p_three_x_ui_routing_cache_dir }}"
     xp2p_dat_refresh_force: "{{ three_x_ui_openwrt_dat_refresh_force | default(false) }}"
   run_once: true
+  when: not (three_x_ui_openwrt_skip_dat_sync | default(false) | bool)
 
 - name: Render 3x-ui OpenWrt routing template on control host
   ansible.builtin.template:
@@ -139,6 +140,8 @@
   ansible.builtin.include_role:
     name: ansible_common.core.xp2p_openwrt_dat_refresh
     tasks_from: sync
+  tags:
+    - openwrt_dat_sync
   vars:
     xp2p_dat_refresh_model:
       id: "{{ openwrt_xp2p_three_x_ui_routing_star.id }}"
@@ -150,6 +153,7 @@
     xp2p_dat_refresh_force: "{{ three_x_ui_openwrt_dat_refresh_force | default(false) }}"
     xp2p_dat_refresh_max_age_days: "{{ three_x_ui_openwrt_dat_refresh_max_age_days | default(openwrt_xp2p_three_x_ui_routing_dat_max_age_days) }}"
     xp2p_dat_refresh_scp_extra_args: "{{ openwrt_xp2p_three_x_ui_scp_extra_args }}"
+  when: not (three_x_ui_openwrt_skip_dat_sync | default(false) | bool)
 
 - name: Collect local 3x-ui OpenWrt routing template checksum
   ansible.builtin.command:
