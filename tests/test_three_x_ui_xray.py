@@ -89,3 +89,42 @@ def test_reconcile_is_idempotent_for_existing_inbound_and_route() -> None:
     )
 
     assert not any(result.values())
+
+
+def test_reconcile_updates_outbound_mux_without_replacing_peer_settings() -> None:
+    module = load_module()
+    outbound = {
+        "tag": "sw-out",
+        "protocol": "trojan",
+        "settings": {"servers": [{"address": "ex3.example.net", "port": 443, "password": "secret"}]},
+        "streamSettings": {"security": "tls"},
+    }
+    config = {"outbounds": [outbound.copy()], "routing": {"rules": [module.API_ROUTE]}}
+    spec = {"outbound_updates": [{"tag": "sw-out", "mux": {"enabled": True, "concurrency": 32}}]}
+
+    result = module.reconcile_xray_config(config, spec)
+
+    assert result["outbounds_updated"] == 1
+    assert config["outbounds"][0] == {
+        **outbound,
+        "mux": {"enabled": True, "concurrency": 32},
+    }
+    assert module.reconcile_xray_config(config, spec)["outbounds_updated"] == 0
+
+
+def test_reconcile_rejects_ambiguous_outbound_update() -> None:
+    module = load_module()
+    config = {
+        "outbounds": [{"tag": "sw-out"}, {"tag": "sw-out"}],
+        "routing": {"rules": [module.API_ROUTE]},
+    }
+
+    try:
+        module.reconcile_xray_config(
+            config,
+            {"outbound_updates": [{"tag": "sw-out", "mux": {"enabled": True}}]},
+        )
+    except module.ThreeXUIError as exc:
+        assert "exactly one" in str(exc)
+    else:
+        raise AssertionError("ambiguous outbound update should fail")

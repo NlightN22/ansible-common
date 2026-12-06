@@ -343,6 +343,13 @@
       uci set "firewall.${set_section}.enabled=1"
     fi
 
+    if [ -n "$desired_entries" ]; then
+      printf 'iifname "%s" ip daddr @%s meta l4proto tcp counter reject with tcp reset comment "proxy-required-transition-barrier-tcp"\n' \
+        "$lan_if" "$set_section" >> "$transition_tmp"
+      printf 'iifname "%s" ip daddr @%s counter reject comment "proxy-required-transition-barrier-other"\n' \
+        "$lan_if" "$set_section" >> "$transition_tmp"
+    fi
+
     include_name=internet_access_wan_egress_guard_early
     if [ -s "$nft_tmp" ]; then
       if ! cmp -s "$nft_tmp" "$nft_path" 2>/dev/null; then mv "$nft_tmp" "$nft_path"; else rm -f "$nft_tmp"; fi

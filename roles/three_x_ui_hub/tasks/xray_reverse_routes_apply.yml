@@ -12,10 +12,14 @@
     spec:
       reverse_portals: "{{ three_x_ui_hub_xray_reverse_portals }}"
       routes: "{{ three_x_ui_hub_xray_routes }}"
+      outbound_updates: "{{ three_x_ui_hub_xray_outbound_updates }}"
   register: three_x_ui_hub_xray_apply
   no_log: true
   delegate_to: "{{ three_x_ui_hub_panel_api_delegate_to }}"
-  when: three_x_ui_hub_xray_reverse_portals | length > 0
+  when: >-
+    three_x_ui_hub_xray_reverse_portals | length > 0
+    or three_x_ui_hub_xray_routes | length > 0
+    or three_x_ui_hub_xray_outbound_updates | length > 0
 
 - name: Report 3x-ui Xray reverse routing result
   ansible.builtin.debug:
@@ -23,5 +27,6 @@
       3x-ui star {{ three_x_ui_hub_star.id }} on {{ inventory_hostname }}:
       reverse portals/routes changed={{ three_x_ui_hub_xray_apply.changed | default(false) }},
       portals added={{ three_x_ui_hub_xray_apply.portals_added | default(0) }},
-      routes added={{ three_x_ui_hub_xray_apply.routes_added | default(0) }}.
+      routes added={{ three_x_ui_hub_xray_apply.routes_added | default(0) }},
+      outbounds updated={{ three_x_ui_hub_xray_apply.outbounds_updated | default(0) }}.
   when: three_x_ui_hub_xray_apply is defined

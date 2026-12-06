@@ -12,12 +12,16 @@
     spec:
       reverse_portals: "{{ three_x_ui_hub_xray_reverse_portals }}"
       routes: "{{ three_x_ui_hub_xray_routes }}"
+      outbound_updates: "{{ three_x_ui_hub_xray_outbound_updates }}"
   register: three_x_ui_hub_xray_healthcheck
   changed_when: false
   check_mode: true
   no_log: true
   delegate_to: "{{ three_x_ui_hub_panel_api_delegate_to }}"
-  when: three_x_ui_hub_xray_reverse_portals | length > 0
+  when: >-
+    three_x_ui_hub_xray_reverse_portals | length > 0
+    or three_x_ui_hub_xray_routes | length > 0
+    or three_x_ui_hub_xray_outbound_updates | length > 0
 
 - name: Validate 3x-ui Xray reverse portals and routes
   ansible.builtin.assert:
@@ -26,6 +30,7 @@
       - three_x_ui_hub_xray_healthcheck.portals_deleted | default(0) | int == 0
       - three_x_ui_hub_xray_healthcheck.routes_added | default(0) | int == 0
       - three_x_ui_hub_xray_healthcheck.routes_deleted | default(0) | int == 0
+      - three_x_ui_hub_xray_healthcheck.outbounds_updated | default(0) | int == 0
     fail_msg: >-
       3x-ui Xray reverse routing drift detected on {{ inventory_hostname }} for star
       {{ three_x_ui_hub_star.id }}. Run the consumer project's 3x-ui apply playbook

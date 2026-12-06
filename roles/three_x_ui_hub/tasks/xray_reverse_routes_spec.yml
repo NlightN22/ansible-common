@@ -3,6 +3,7 @@
   ansible.builtin.set_fact:
     three_x_ui_hub_xray_reverse_portals: []
     three_x_ui_hub_xray_routes: []
+    three_x_ui_hub_xray_outbound_updates: "{{ three_x_ui_hub_star.xray_outbound_updates | default([]) }}"
 
 - name: Build 3x-ui Xray reverse routing entries
   ansible.builtin.set_fact:

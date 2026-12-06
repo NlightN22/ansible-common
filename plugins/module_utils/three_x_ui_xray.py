@@ -133,6 +133,7 @@ def reconcile_xray_config(config: dict[str, Any], spec: dict[str, Any]) -> dict[
         "inbounds_added": 0,
         "inbounds_updated": 0,
         "inbounds_deleted": 0,
+        "outbounds_updated": 0,
         "portals_added": 0,
         "portals_deleted": 0,
         "routes_added": 0,
@@ -146,8 +147,33 @@ def reconcile_xray_config(config: dict[str, Any], spec: dict[str, Any]) -> dict[
         result["portals_added"] += int(add_reverse_portal(config, portal))
     for route in spec.get("routes", []):
         result["routes_added"] += int(add_route(config, route))
+    for outbound in spec.get("outbound_updates", []):
+        result["outbounds_updated"] += int(update_outbound(config, outbound))
     validate_api_route(config)
     return result
+
+
+def update_outbound(config: dict[str, Any], update: dict[str, Any]) -> bool:
+    tag = update.get("tag", "")
+    if not tag:
+        raise ThreeXUIError("Xray outbound update requires a tag")
+    if update.get("state", "present") != "present":
+        raise ThreeXUIError(f"unsupported Xray outbound update state for {tag}")
+
+    outbounds = ensure_list(config, "outbounds")
+    matches = [outbound for outbound in outbounds if outbound.get("tag") == tag]
+    if len(matches) != 1:
+        raise ThreeXUIError(f"expected exactly one Xray outbound tagged {tag}")
+
+    current = matches[0]
+    changed = False
+    for key, value in update.items():
+        if key in {"tag", "state"}:
+            continue
+        if current.get(key) != value:
+            current[key] = deepcopy(value)
+            changed = True
+    return changed
 
 
 def reconcile_inbound(config: dict[str, Any], desired: dict[str, Any]) -> str:

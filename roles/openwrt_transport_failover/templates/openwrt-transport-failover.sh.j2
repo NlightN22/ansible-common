@@ -40,12 +40,20 @@ log() {
 set_transition_barrier() {
   section='openwrt_proxy_transition_barrier_early'
   desired="$1"
-  [ "$(uci -q get "firewall.${section}" 2>/dev/null || true)" = include ] || return 1
+  if [ "$(uci -q get "firewall.${section}" 2>/dev/null || true)" != include ]; then
+    log "cannot change proxy-required destination transition barrier: UCI include ${section} is missing"
+    return 1
+  fi
   current="$(uci -q get "firewall.${section}.enabled" 2>/dev/null || true)"
   [ "$current" = "$desired" ] && return 0
-  uci set "firewall.${section}.enabled=$desired" || return 1
-  uci commit firewall || return 1
-  /etc/init.d/firewall reload || return 1
+  if ! uci set "firewall.${section}.enabled=$desired"; then
+    log "cannot set proxy-required destination transition barrier enabled=${desired}"
+    return 1
+  fi
+  if ! uci commit firewall || ! /etc/init.d/firewall reload; then
+    log "failed to apply proxy-required destination transition barrier enabled=${desired}"
+    return 1
+  fi
   log "proxy-required destination transition barrier ${desired}"
 }
 
