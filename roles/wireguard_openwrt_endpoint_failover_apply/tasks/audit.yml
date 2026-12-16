@@ -1,0 +1,17 @@
+---
+- name: Render expected endpoint artifacts without installing
+  ansible.builtin.include_tasks: context.yml
+
+- name: Compare endpoint files with canonical rendered source
+  ansible.builtin.raw: |
+    set -eu
+    script='{{ openwrt_wireguard_failover_script_path }}'
+    service='{{ openwrt_wireguard_failover_service_path }}'
+    test "$(sha256sum "$script" | awk '{print $1}')" = '{{ openwrt_wireguard_failover_script_content | hash('sha256') }}'
+    actual_init="$(cat "$service")"
+    test "$(printf '%s' "$actual_init" | sha256sum | awk '{print $1}')" = '{{ openwrt_wireguard_failover_service_content | trim | hash('sha256') }}'
+    sh -n "$script"
+    "$service" enabled
+    "$service" running
+    echo 'ENDPOINT_ARTIFACTS_CURRENT={{ resolved_wireguard_network.id }}'
+  changed_when: false

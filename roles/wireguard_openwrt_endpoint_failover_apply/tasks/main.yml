@@ -1,59 +1,25 @@
 ---
-- name: Select WireGuard endpoint failover values
-  ansible.builtin.set_fact:
-    openwrt_wireguard_failover_endpoint_host: "{{ resolved_wireguard_network.endpoint.host }}"
-    openwrt_wireguard_failover_endpoint_port: "{{ resolved_wireguard_network.endpoint.port }}"
-    openwrt_wireguard_failover_endpoint_fallback_enabled: "{{ resolved_wireguard_network.endpoint.fallback.enabled | default(false) }}"
-    openwrt_wireguard_failover_transport_type: "{{ resolved_wireguard_network.effective_transport.type | default('public') }}"
-    openwrt_wireguard_failover_transport_interface: "{{ resolved_wireguard_network.effective_transport.interface | default('') }}"
-    openwrt_wireguard_failover_transport_tag: "{{ resolved_wireguard_network.effective_transport.outbound_tag | default('') }}"
-    openwrt_wireguard_failover_route_section: "{{ resolved_wireguard_network.effective_transport.route.section | default('') }}"
-    openwrt_wireguard_failover_enabled: "{{ resolved_wireguard_network.effective_transport.failover.enabled | default(false) }}"
-    openwrt_wireguard_failover_disable_route_when_dead: "{{ resolved_wireguard_network.effective_transport.failover.disable_route_when_dead | default(true) }}"
-    openwrt_wireguard_failover_restore_route_when_alive: "{{ resolved_wireguard_network.effective_transport.failover.restore_route_when_alive | default(true) }}"
-    openwrt_wireguard_failover_switch_delay_seconds: "{{ resolved_wireguard_network.effective_transport.failover.switch_delay_seconds | default(30) }}"
-    openwrt_wireguard_failover_restore_switch_delay_seconds: >-
-      {{
-        resolved_wireguard_network.effective_transport.failover.restore_switch_delay_seconds
-        | default(resolved_wireguard_network.effective_transport.failover.switch_delay_seconds | default(30))
-      }}
-    openwrt_wireguard_failover_instance_name: "{{ wireguard_endpoint_failover_instance_name }}"
-    openwrt_wireguard_failover_script_path: "{{ wireguard_endpoint_failover_script_path }}"
-    openwrt_wireguard_failover_service_path: "{{ wireguard_endpoint_failover_service_path }}"
-    openwrt_wireguard_failover_service_enabled: "{{ wireguard_endpoint_failover_service_enabled }}"
-    openwrt_wireguard_failover_service_interval_seconds: "{{ wireguard_endpoint_failover_service_interval_seconds }}"
+- name: Render canonical endpoint failover artifacts
+  ansible.builtin.include_tasks: context.yml
 
-- name: Validate WireGuard endpoint failover model
-  ansible.builtin.assert:
-    that:
-      - openwrt_wireguard_failover_endpoint_host | length > 0
-      - openwrt_wireguard_failover_endpoint_port | int > 0
-      - openwrt_wireguard_failover_endpoint_fallback_enabled | bool
-      - openwrt_wireguard_failover_transport_type in ['xp2p', 'xp2p_xray']
-      - openwrt_wireguard_failover_transport_interface | length > 0
-      - openwrt_wireguard_failover_transport_tag | length > 0
-      - openwrt_wireguard_failover_route_section | length > 0
-      - openwrt_wireguard_failover_enabled | bool
-      - openwrt_wireguard_failover_switch_delay_seconds | int >= 30
-      - openwrt_wireguard_failover_restore_switch_delay_seconds | int >= openwrt_wireguard_failover_switch_delay_seconds | int
-      - openwrt_wireguard_failover_instance_name | length > 0
-      - openwrt_wireguard_failover_script_path | length > 0
-      - openwrt_wireguard_failover_service_path | length > 0
-    fail_msg: "WireGuard endpoint failover model is incomplete for {{ inventory_hostname }}."
-
-- name: Build WireGuard endpoint failover script content
-  ansible.builtin.set_fact:
-    openwrt_wireguard_failover_script_content: "{{ lookup('ansible.builtin.template', 'wireguard-endpoint-failover.sh.j2') }}"
-    openwrt_wireguard_failover_service_content: "{{ lookup('ansible.builtin.template', 'wireguard-endpoint-failover.init.j2') }}"
-
-- name: Install WireGuard endpoint failover script
+- name: Stage endpoint failover script in bounded SSH commands
   ansible.builtin.raw: |
+    set -eu
+    tmp='/tmp/{{ openwrt_wireguard_failover_instance_name }}.ansible'
+    if [ '{{ endpoint_script_chunk_index }}' = 0 ]; then umask 077; : > "$tmp"; fi
+    printf '%s' {{ item | quote }} >> "$tmp"
+  loop: "{{ openwrt_wireguard_failover_script_content | list | batch(1024) | map('join') | list }}"
+  loop_control:
+    index_var: endpoint_script_chunk_index
+    label: "endpoint script chunk {{ endpoint_script_chunk_index + 1 }}"
+  changed_when: false
+
+- name: Install validated endpoint failover script only when different
+  ansible.builtin.raw: |
+    set -eu
     target='{{ openwrt_wireguard_failover_script_path }}'
     tmp='/tmp/{{ openwrt_wireguard_failover_instance_name }}.ansible'
-    umask 077
-    cat > "$tmp" <<'__ANSIBLE_FAILOVER__'
-    {{ openwrt_wireguard_failover_script_content }}
-    __ANSIBLE_FAILOVER__
+    sh -n "$tmp"
     chmod 0700 "$tmp"
     if [ ! -f "$target" ] || ! cmp -s "$tmp" "$target"; then
       mv "$tmp" "$target"
@@ -84,14 +50,21 @@
   register: openwrt_wireguard_failover_service_install
   changed_when: "'changed=true' in openwrt_wireguard_failover_service_install.stdout"
 
-- name: Enable and restart WireGuard endpoint failover service
+- name: Enable and reconcile WireGuard endpoint failover service
   ansible.builtin.raw: |
-    {{ openwrt_wireguard_failover_service_path }} enable
-    {{ openwrt_wireguard_failover_service_path }} restart
-  changed_when: true
-  when: wireguard_endpoint_failover_service_enabled | bool
-
-- name: Run WireGuard endpoint failover script once after service restart
-  ansible.builtin.raw: "{{ openwrt_wireguard_failover_script_path }}"
-  changed_when: false
+    set -eu
+    service='{{ openwrt_wireguard_failover_service_path }}'
+    changed=false
+    if ! "$service" enabled >/dev/null 2>&1; then "$service" enable; changed=true; fi
+    if [ '{{ openwrt_wireguard_failover_install.changed | bool | lower }}' = true ] ||
+       [ '{{ openwrt_wireguard_failover_service_install.changed | bool | lower }}' = true ]; then
+      "$service" restart
+      changed=true
+    elif ! "$service" running >/dev/null 2>&1; then
+      "$service" start
+      changed=true
+    fi
+    echo "changed=$changed"
+  register: wireguard_endpoint_service_reconcile
+  changed_when: "'changed=true' in wireguard_endpoint_service_reconcile.stdout"
   when: wireguard_endpoint_failover_service_enabled | bool
