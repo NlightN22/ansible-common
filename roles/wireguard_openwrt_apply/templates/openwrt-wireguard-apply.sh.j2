@@ -159,6 +159,11 @@ delete_named_sections_by_prefix network "${site_id}_wg_hub_route_"
 
 uci set "network.${interface_name}=interface"
 uci set "network.${interface_name}.proto=wireguard"
+{% if not (openwrt_wireguard_apply_member.endpoint_host_route | default(true) | bool) %}
+uci set "network.${interface_name}.nohostroute=1"
+{% else %}
+uci -q delete "network.${interface_name}.nohostroute" || true
+{% endif %}
 uci set "network.${interface_name}.private_key=${spoke_private_key}"
 {% if openwrt_wireguard_apply_member.role | default('spoke') == 'hub' %}
 uci set "network.${interface_name}.listen_port={{ openwrt_wireguard_apply_site.listen_port }}"

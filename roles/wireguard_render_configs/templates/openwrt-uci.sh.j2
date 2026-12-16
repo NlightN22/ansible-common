@@ -4,6 +4,11 @@ set -eu
 
 uci set network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}='interface'
 uci set network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}.proto='wireguard'
+{% if not (spoke.endpoint_host_route | default(true) | bool) %}
+uci set network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}.nohostroute='1'
+{% else %}
+uci -q delete network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}.nohostroute || true
+{% endif %}
 uci set network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}.private_key='<stored in vault>'
 uci -q delete network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}.addresses || true
 uci add_list network.{{ spoke.interface_name | default(wireguard_site.interface_name) }}.addresses='{{ spoke.address }}'
