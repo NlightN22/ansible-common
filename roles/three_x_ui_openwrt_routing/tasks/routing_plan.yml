@@ -1,0 +1,29 @@
+---
+- name: Build modeled OpenWrt routing context
+  ansible.builtin.include_tasks: context.yml
+
+- name: Render authoritative application routing fragment
+  ansible.builtin.set_fact:
+    openwrt_reconcile_expected_routing: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../../' ~ openwrt_xp2p_three_x_ui_routing.routing_template, convert_data=False) | from_json }}"
+  vars:
+    three_x_ui_openwrt_routing_proxy_outbound_tag: "{{ openwrt_xp2p_three_x_ui_routing.proxy_outbound_tag }}"
+    three_x_ui_openwrt_routing_final_outbound_tag: "{{ openwrt_xp2p_three_x_ui_routing.final_outbound_tag }}"
+    three_x_ui_openwrt_routing_proxy_routes: "{{ openwrt_xp2p_three_x_ui_proxy_routes }}"
+    three_x_ui_openwrt_routing_proxy_route_outbound_tag: "{{ openwrt_xp2p_three_x_ui_proxy_route_outbound_tag }}"
+    three_x_ui_openwrt_routing_xray_direct_cidrs: "{{ openwrt_xp2p_three_x_ui_xray_direct_cidrs }}"
+    three_x_ui_openwrt_routing_xray_direct_outbound_tag: "{{ openwrt_xp2p_three_x_ui_routing.xray_direct_outbound_tag | default('direct') }}"
+
+- name: Read managed and runtime Xray routing without credentials
+  ansible.builtin.raw: |
+    jq -Mcn --slurpfile managed '{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json' \
+      --slurpfile live /etc/xp2p/.state/live/config-client/xray.json \
+      '{managed: $managed[0], runtime: $live[0].routing}'
+  register: openwrt_reconcile_observed_routing
+  changed_when: false
+
+- name: Build exact routing repair plan
+  ansible.builtin.set_fact:
+    openwrt_reconcile_routing_plan: >-
+      {{ openwrt_reconcile_expected_routing | ansible_common.core.xray_fragment_plan(
+           openwrt_reconcile_observed_routing.stdout | from_json,
+           openwrt_xp2p_three_x_ui_transport_candidates | selectattr('type', 'equalto', 'xp2p_xray') | map(attribute='outbound_tag') | select('defined') | list) }}

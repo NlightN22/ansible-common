@@ -2,6 +2,16 @@
 - name: Prepare 3x-ui OpenWrt routing healthcheck context
   ansible.builtin.include_tasks: context.yml
 
+- name: Compare complete owned Xray routing against the model
+  ansible.builtin.include_tasks: routing_plan.yml
+
+- name: Reject unmodeled routing actions and runtime drift
+  ansible.builtin.assert:
+    that:
+      - not (openwrt_reconcile_routing_plan.file_changed | bool)
+      - not (openwrt_reconcile_routing_plan.runtime_changed | bool)
+    fail_msg: "Owned Xray routing differs from its model; reconcile the complete fragment."
+
 - name: Initialize 3x-ui OpenWrt healthcheck failure list
   ansible.builtin.set_fact:
     three_x_ui_openwrt_healthcheck_failures: []
@@ -131,7 +141,8 @@
       test "$(uci -q get "firewall.${rule_name}.dest" 2>/dev/null || true)" = wan
       test "$(uci -q get "firewall.${rule_name}.dest_ip" 2>/dev/null || true)" = "$cidr"
       test -z "$(uci -q get "firewall.${rule_name}.mark" 2>/dev/null || true)"
-      guard_rules="$(nft -a list chain inet fw4 forward_lan | grep -F "ip daddr $cidr" | grep -F 'jump reject_to_wan' || true)"
+      nft_cidr="${cidr%/32}"
+      guard_rules="$(nft -a list chain inet fw4 forward_lan | grep -F "ip daddr $nft_cidr " | grep -F 'jump reject_to_wan' || true)"
       test -n "$guard_rules"
       if printf '%s\n' "$guard_rules" | grep -F 'meta mark' >/dev/null; then
         echo "WAN_EGRESS_GUARD_MARK_CONDITION_PRESENT cidr=$cidr"
@@ -146,9 +157,9 @@
       nft_path="$(uci -q get firewall.internet_access_wan_egress_guard_early.path 2>/dev/null || true)"
       test -n "$nft_path" && test -f "$nft_path"
       grep -F "ip daddr $cidr counter reject" "$nft_path" >/dev/null
-      early_guard="$(nft -a list chain inet fw4 forward | grep -F "ip daddr $cidr" | grep -F 'reject with icmpx admin-prohibited' || true)"
+      early_guard="$(nft -a list chain inet fw4 forward | grep -F "ip daddr $nft_cidr " | grep -F 'reject with icmpx admin-prohibited' || true)"
       test -n "$early_guard"
-      guard_line="$(nft -a list chain inet fw4 forward | grep -n -F "ip daddr $cidr" | grep -F 'reject with icmpx admin-prohibited' | cut -d: -f1 | head -n1)"
+      guard_line="$(nft -a list chain inet fw4 forward | grep -n -F "ip daddr $nft_cidr " | grep -F 'reject with icmpx admin-prohibited' | cut -d: -f1 | head -n1)"
       established_line="$(nft -a list chain inet fw4 forward | grep -n -F 'ct state established,related accept' | head -n1 | cut -d: -f1)"
       test -n "$guard_line" -a -n "$established_line"
       test "$guard_line" -lt "$established_line"
@@ -288,149 +299,8 @@
     - openwrt_xp2p_three_x_ui_lan_probe_healthcheck is defined
     - openwrt_xp2p_three_x_ui_lan_probe_healthcheck.rc | default(0) | int != 0
 
-- name: Check 3x-ui OpenWrt LAN intercept state
-  ansible.builtin.raw: |
-    set -eu
-    mark='{{ openwrt_xp2p_three_x_ui_routing.intercept.fwmark | default("0x66") }}'
-    table='{{ openwrt_xp2p_three_x_ui_routing.intercept.table | default("100") }}'
-    xp2pc_if='{{ openwrt_xp2p_three_x_ui_routing.intercept.interface | default("xp2pc") }}'
-    firewall_rule_name='{{ openwrt_xp2p_three_x_ui_routing.intercept.firewall_rule_section | default("xp2pc_lan_intercept_mark") }}'
-    private_set_name="${firewall_rule_name}_private"
-    intercept_mode='{{ openwrt_xp2p_three_x_ui_routing.intercept.mode | default("web") }}'
-    rule_name='{{ openwrt_xp2p_three_x_ui_routing.intercept.rule_section | default("xp2pc_lan_intercept") }}'
-    route_name='{{ openwrt_xp2p_three_x_ui_routing.intercept.route_section | default("xp2pc_lan_intercept_default") }}'
-    failover_enabled='{{ openwrt_xp2p_three_x_ui_routing.intercept.failover.enabled | default(false) | bool | lower }}'
-    healthcheck_mode='{{ three_x_ui_intercept_healthcheck_mode }}'
-    test "$(uci -q get "firewall.${private_set_name}")" = ipset
-    test "$(uci -q get "firewall.${private_set_name}.name")" = "$private_set_name"
-    test "$(uci -q get "firewall.${private_set_name}.match")" = dest_net
-    for cidr in {% for cidr in ((openwrt_xp2p_three_x_ui_routing.intercept.private_cidrs | default(["10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16", "198.18.0.0/15", "127.0.0.0/8"])) + (openwrt_xp2p_three_x_ui_routing.intercept.local_destination_exclusions | default([]))) %}'{{ cidr }}' {% endfor %}; do
-      uci -q get "firewall.${private_set_name}.entry" | tr ' ' '\n' | grep -Fx "$cidr" >/dev/null
-    done
-    {% for cidr in openwrt_xp2p_three_x_ui_xray_direct_cidrs %}
-    if uci -q get "firewall.${private_set_name}.entry" | tr ' ' '\n' | grep -Fx '{{ cidr }}' >/dev/null 2>&1; then
-      echo "LAN_INTERCEPT_DIRECT_CIDR_STILL_LOCAL cidr={{ cidr }}"
-      exit 1
-    fi
-    {% endfor %}
-    live_private_entries="$(nft list set inet fw4 "$private_set_name" 2>/dev/null || true)"
-    {% for cidr in openwrt_xp2p_three_x_ui_xray_direct_cidrs %}
-    if printf '%s\n' "$live_private_entries" | grep -Eq '(^|[^0-9.]){{ cidr.split("/")[0] }}([^0-9.]|$)'; then
-      echo "LAN_INTERCEPT_LIVE_DIRECT_CIDR_STILL_LOCAL cidr={{ cidr }}"
-      exit 1
-    fi
-    {% endfor %}
-    check_source_exclusions() {
-      section="$1"
-      test "$(uci -q get "firewall.${section}.extra" 2>/dev/null || true)" = ""
-      expected_src_ips="$(printf '%s\n' {% for source in openwrt_xp2p_three_x_ui_routing.intercept.source_exclusions | default([]) %}'!{{ source }}' {% endfor %} | sort | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-      actual_src_ips="$( (uci -q get "firewall.${section}.src_ip" 2>/dev/null || true) | tr ' ' '\n' | sort | tr '\n' ' ' | sed 's/[[:space:]]*$//')"
-      if [ "$actual_src_ips" != "$expected_src_ips" ]; then
-        echo "LAN_INTERCEPT_SOURCE_EXCLUSIONS_MISMATCH section=${section} expected=${expected_src_ips:-<empty>} actual=${actual_src_ips:-<empty>}"
-        exit 1
-      fi
-    }
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp")" = rule
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.src")" = lan
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.dest")" = "*"
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.proto")" = tcp
-    if [ "$intercept_mode" = full ]; then
-      ! uci -q get "firewall.${firewall_rule_name}_tcp.dest_port" >/dev/null 2>&1
-      test "$(uci -q get "firewall.${firewall_rule_name}_tcp.name")" = "XP2PC LAN intercept mark TCP full"
-    else
-      test "$(uci -q get "firewall.${firewall_rule_name}_tcp.dest_port")" = "80 443"
-      test "$(uci -q get "firewall.${firewall_rule_name}_tcp.name")" = "XP2PC LAN intercept mark TCP 80 443"
-    fi
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.ipset")" = "!${private_set_name} dest"
-    check_source_exclusions "${firewall_rule_name}_tcp"
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.target")" = MARK
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.set_mark")" = "$mark"
-    test "$(uci -q get "firewall.${firewall_rule_name}_tcp.enabled")" = "1"
-    tcp_disabled="$(uci -q get "firewall.${firewall_rule_name}_tcp.disabled" 2>/dev/null || true)"
-    if [ "$tcp_disabled" = "1" ] || [ "$tcp_disabled" = "true" ]; then
-      echo "LAN_INTERCEPT_FIREWALL_RULE_DISABLED section=${firewall_rule_name}_tcp"
-      exit 1
-    fi
-    check_udp_rule() {
-      udp_section="$1"
-      udp_port="$2"
-      test "$(uci -q get "firewall.${udp_section}")" = rule
-      test "$(uci -q get "firewall.${udp_section}.src")" = lan
-      test "$(uci -q get "firewall.${udp_section}.dest")" = "*"
-      test "$(uci -q get "firewall.${udp_section}.proto")" = udp
-      test "$(uci -q get "firewall.${udp_section}.dest_port")" = "$udp_port"
-      test "$(uci -q get "firewall.${udp_section}.ipset")" = "!${private_set_name} dest"
-      check_source_exclusions "$udp_section"
-      test "$(uci -q get "firewall.${udp_section}.target")" = MARK
-      test "$(uci -q get "firewall.${udp_section}.set_mark")" = "$mark"
-      test "$(uci -q get "firewall.${udp_section}.enabled")" = "1"
-      udp_disabled="$(uci -q get "firewall.${udp_section}.disabled" 2>/dev/null || true)"
-      if [ "$udp_disabled" = "1" ] || [ "$udp_disabled" = "true" ]; then
-        echo "LAN_INTERCEPT_FIREWALL_RULE_DISABLED section=${udp_section}"
-        exit 1
-      fi
-    }
-    if [ "$intercept_mode" = full ]; then
-      ! uci -q get "firewall.${firewall_rule_name}_udp" >/dev/null 2>&1
-      for udp_port in {% for port in openwrt_xp2p_three_x_ui_routing.intercept.udp_mark_ports | default(["1-52", "54-122", "124-65535"]) %}'{{ port }}' {% endfor %}; do
-        section_port="$(printf '%s\n' "$udp_port" | tr -c 'A-Za-z0-9_' '_')"
-        check_udp_rule "${firewall_rule_name}_udp_${section_port}" "$udp_port"
-      done
-      if nft -a list chain inet fw4 mangle_prerouting |
-        grep -E 'meta l4proto icmp|ip protocol icmp' |
-        grep -F "meta mark set $mark" >/dev/null; then
-          echo "LAN_INTERCEPT_ICMP_MARKED"
-          exit 1
-      fi
-    else
-      check_udp_rule "${firewall_rule_name}_udp" "443"
-    fi
-    ! uci show firewall 2>/dev/null | grep -F "xp2pc_lan_intercept.path=" >/dev/null
-    ! nft -a list chain inet fw4 mangle_prerouting | grep -F "zavodskaya-full-pilot" >/dev/null
-    test ! -e /etc/xp2p/xp2pc-lan-intercept.nft
-    test ! -e /etc/nftables.d/xp2pc-lan-intercept.nft
-    test "$(uci -q get "firewall.${xp2pc_if}")" = zone
-    test "$(uci -q get "firewall.${xp2pc_if}.name")" = "$xp2pc_if"
-    uci -q get "firewall.${xp2pc_if}.network" | tr ' ' '\n' | grep -Fx "$xp2pc_if" >/dev/null
-    uci show firewall 2>/dev/null | sed -n 's/^\(firewall\.[^=]*\)=forwarding$/\1/p' | while read -r forwarding_section; do
-      if [ "$(uci -q get "${forwarding_section}.src" 2>/dev/null || true)" = lan ] &&
-         [ "$(uci -q get "${forwarding_section}.dest" 2>/dev/null || true)" = "$xp2pc_if" ]; then
-        echo found
-        break
-      fi
-    done | grep -Fx found >/dev/null
-    test "$(uci -q get "network.${rule_name}")" = rule
-    test "$(uci -q get "network.${rule_name}.mark")" = "$mark/0xffffffff"
-    test "$(uci -q get "network.${rule_name}.lookup")" = "$table"
-    test "$(uci -q get "network.${route_name}")" = route
-    test "$(uci -q get "network.${route_name}.interface")" = "$xp2pc_if"
-    test "$(uci -q get "network.${route_name}.target")" = "0.0.0.0/0"
-    test "$(uci -q get "network.${route_name}.table")" = "$table"
-    uci show network | grep -F "interface='$xp2pc_if'" >/dev/null
-    rule_disabled="$(uci -q get "network.${rule_name}.disabled" 2>/dev/null || true)"
-    route_disabled="$(uci -q get "network.${route_name}.disabled" 2>/dev/null || true)"
-    if [ "$rule_disabled" = "1" ] || [ "$rule_disabled" = "true" ]; then
-      if [ "$healthcheck_mode" = "public" ]; then
-        exit 0
-      fi
-      if [ "$failover_enabled" = "true" ]; then
-        exit 0
-      fi
-      echo "LAN_INTERCEPT_NETWORK_RULE_DISABLED section=${rule_name}"
-      exit 1
-    fi
-    if [ "$route_disabled" = "1" ] || [ "$route_disabled" = "true" ]; then
-      if [ "$healthcheck_mode" = "public" ]; then
-        exit 0
-      fi
-      echo "LAN_INTERCEPT_NETWORK_ROUTE_DISABLED section=${route_name}"
-      exit 1
-    fi
-    ip link show "$xp2pc_if" >/dev/null 2>&1
-    ip route show table "$table" | grep -E '^default([[:space:]]|$)' | grep -F " dev ${xp2pc_if}" >/dev/null
-  register: openwrt_xp2p_three_x_ui_intercept_state_healthcheck
-  changed_when: false
-  failed_when: false
+- name: Inspect LAN interception with bounded SSH transport
+  ansible.builtin.include_tasks: healthcheck_intercept.yml
   when:
     - openwrt_xp2p_three_x_ui_routing.intercept_enabled | default(openwrt_xp2p_three_x_ui_routing.intercept.enabled | default(false)) | bool
 
@@ -467,7 +337,10 @@
     test -x "$service_path"
     "$service_path" enabled
     "$service_path" running
-    logread 2>/dev/null | grep -F "$instance_name" >/dev/null
+    state_file="/var/lib/openwrt-transport-failover/${instance_name}.state"
+    test -s "$state_file"
+    outbound_tag="$(jq -Mr '.rules[-1].outboundTag' '{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json')"
+    grep -Fx "active_xray_outbound=$outbound_tag" "$state_file" >/dev/null
 
     disabled="$(uci -q get "network.${rule_name}.disabled" 2>/dev/null || true)"
     alive=false
@@ -537,76 +410,5 @@
     - openwrt_xp2p_three_x_ui_intercept_failover_healthcheck is defined
     - openwrt_xp2p_three_x_ui_intercept_failover_healthcheck.rc | default(0) | int != 0
 
-- name: Check 3x-ui OpenWrt SOCKS egress
-  ansible.builtin.raw: |
-    set -eu
-    {% for check in openwrt_xp2p_three_x_ui_routing.socks_egress_checks %}
-    {% set expected_host = inventory_hostname if check.expected_public_ip_host | default("") == "self" else check.expected_public_ip_host | default("") %}
-    expected_egress_ip='{{ check.expected_public_ip | default((((management_generated_model.management_discovered | default({})).get(expected_host, {}).public.current_public_ip) | default(hostvars[expected_host].current_public_ip | default(""))) if expected_host | length > 0 else "") }}'
-    expected_country='{{ check.expected_country | default("") | upper }}'
-    forbidden_egress_ips="$(printf '%s\n' {% for ip in check.forbidden_public_ips | default([]) %}'{{ ip }}' {% endfor %}{% for host in check.forbidden_public_ip_hosts | default([]) %}{% set resolved_host = inventory_hostname if host == "self" else host %}'{{ ((management_generated_model.management_discovered | default({})).get(resolved_host, {}).public.current_public_ip) | default(hostvars[resolved_host].current_public_ip | default("")) }}' {% endfor %} | sed '/^$/d' | sort -u)"
-    test_name='{{ check.name | default(check.url) }}'
-    test_url='{{ check.url }}'
-    {% if check.expected_status | default(0) | int > 0 %}
-    actual_http_status="$(curl --socks5-hostname 127.0.0.1:{{ openwrt_xp2p_three_x_ui_routing.socks_port | int }} \
-      -sS -L --connect-timeout 8 --max-time 30 -o /dev/null -w '%{http_code}' "$test_url" || true)"
-    if [ "$actual_http_status" != '{{ check.expected_status }}' ]; then
-      echo "SOCKS_HTTP_STATUS_MISMATCH check=$test_name url=$test_url expected={{ check.expected_status }} actual=${actual_http_status:-<empty>}"
-      exit 1
-    fi
-    continue
-    {% endif %}
-    actual_egress_ip=''
-    actual_egress_error=''
-    for attempt in 1 2 3; do
-      actual_egress_output="$(curl --socks5-hostname 127.0.0.1:{{ openwrt_xp2p_three_x_ui_routing.socks_port | int }} \
-        -fsS --connect-timeout 8 --max-time 30 "$test_url" 2>&1)" || actual_egress_error="$actual_egress_output"
-      actual_egress_ip="$(printf '%s\n' "$actual_egress_output" |
-        grep -Eo '([0-9]{1,3}\.){3}[0-9]{1,3}' | head -1 || true)"
-      if [ -n "$actual_egress_ip" ]; then
-        break
-      fi
-      sleep 2
-    done
-    if [ -z "$actual_egress_ip" ]; then
-      [ -z "$actual_egress_error" ] || printf '%s\n' "$actual_egress_error"
-      echo "SOCKS_EGRESS_IP_EMPTY check=$test_name url=$test_url"
-      exit 1
-    fi
-    if [ -n "$expected_egress_ip" ] && [ "$actual_egress_ip" != "$expected_egress_ip" ]; then
-      echo "SOCKS_EGRESS_IP_MISMATCH check=$test_name url=$test_url expected=$expected_egress_ip actual=${actual_egress_ip:-<empty>}"
-      exit 1
-    fi
-    if [ -n "$forbidden_egress_ips" ] && printf '%s\n' "$forbidden_egress_ips" | grep -Fxq "$actual_egress_ip"; then
-      echo "SOCKS_EGRESS_IP_FORBIDDEN check=$test_name url=$test_url actual=$actual_egress_ip forbidden=$(printf '%s' "$forbidden_egress_ips" | tr '\n' ',')"
-      exit 1
-    fi
-    if [ -n "$expected_country" ]; then
-      actual_country="$(curl -fsS --connect-timeout 8 --max-time 30 "https://ipapi.co/${actual_egress_ip}/country/" | tr '[:lower:]' '[:upper:]' | tr -cd 'A-Z' | head -c 2 || true)"
-      if [ "$actual_country" != "$expected_country" ]; then
-        echo "SOCKS_EGRESS_COUNTRY_MISMATCH check=$test_name url=$test_url expected_country=$expected_country actual_country=${actual_country:-<empty>} actual=$actual_egress_ip"
-        exit 1
-      fi
-    fi
-    {% endfor %}
-  register: openwrt_xp2p_three_x_ui_socks_egress_healthcheck
-  changed_when: false
-  failed_when: false
-
-- name: Record 3x-ui OpenWrt SOCKS egress healthcheck failure
-  ansible.builtin.set_fact:
-    three_x_ui_openwrt_healthcheck_failures: >-
-      {{
-        three_x_ui_openwrt_healthcheck_failures
-        + [
-          'SOCKS egress failed on ' ~ inventory_hostname ~
-          ': ' ~ (
-            openwrt_xp2p_three_x_ui_socks_egress_healthcheck.stdout
-            | default(openwrt_xp2p_three_x_ui_socks_egress_healthcheck.stderr | default(''))
-            | trim
-          )
-        ]
-      }}
-  when:
-    - openwrt_xp2p_three_x_ui_socks_egress_healthcheck is defined
-    - openwrt_xp2p_three_x_ui_socks_egress_healthcheck.rc | default(0) | int != 0
+- name: Verify canonical transport egress quorum
+  ansible.builtin.include_tasks: healthcheck_egress.yml

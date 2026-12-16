@@ -131,18 +131,20 @@
       | selectattr('changed', 'equalto', true)
       | list | length > 0
 
-- name: Refresh remote XP2P dat mtime when content is current
+- name: Record successful upstream checksum verification even when DAT content is unchanged
   ansible.builtin.raw: |
+    set -eu
     file='{{ xp2p_dat_refresh_model.remote_dat_dir }}/{{ item.name }}'
-    if [ -s "$file" ] && find "$file" -type f -mtime '+{{ xp2p_dat_refresh_model.dat_max_age_days | default(xp2p_dat_refresh_max_age_days) | int }}' -print | grep -F "$file" >/dev/null; then
-      touch "$file"
-      echo "$file"
-    fi
+    test -s "$file"
+    printf '%s  %s\n' '{{ xp2p_dat_refresh_local_dat_sync.results[xp2p_dat_refresh_dat_index].stat.checksum }}' "$file" | sha256sum -c -
+    touch "$file"
   register: xp2p_dat_refresh_remote_mtime_sync
-  changed_when: xp2p_dat_refresh_remote_mtime_sync.stdout | trim | length > 0
+  changed_when: false
   loop: "{{ xp2p_dat_refresh_model.dat_files }}"
   loop_control:
+    index_var: xp2p_dat_refresh_dat_index
     label: "{{ item.name }}"
+  when: not (xp2p_dat_refresh_skip_sync | default(false) | bool)
 
 - name: Validate remote XP2P dat files
   ansible.builtin.raw: "test -s '{{ xp2p_dat_refresh_model.remote_dat_dir }}/{{ item.name }}'"

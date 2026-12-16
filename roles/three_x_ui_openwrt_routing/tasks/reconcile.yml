@@ -1,0 +1,42 @@
+---
+- name: Calculate owned routing drift
+  ansible.builtin.include_tasks: routing_plan.yml
+
+- name: Stage authoritative fragment in bounded SSH command chunks
+  ansible.builtin.raw: |
+    set -eu
+    stage='/tmp/openwrt-reconcile-routing.json'
+    if [ '{{ routing_chunk_index }}' = 0 ]; then : > "$stage"; fi
+    printf '%s' {{ item | quote }} >> "$stage"
+  loop: "{{ openwrt_reconcile_routing_plan.desired | to_json | list | batch(2048) | map('join') | list }}"
+  loop_control:
+    index_var: routing_chunk_index
+    label: "routing chunk {{ routing_chunk_index + 1 }}"
+  changed_when: false
+  when: openwrt_reconcile_routing_plan.file_changed | bool
+
+- name: Restore owned Xray fragment atomically
+  ansible.builtin.raw: |
+    set -eu
+    target='{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json'
+    stage='/tmp/openwrt-reconcile-routing.json'
+    jq -e '.rules | type == "array"' "$stage" >/dev/null
+    cp "$stage" "${target}.ansible-staging"
+    mv "${target}.ansible-staging" "$target"
+    rm -f "$stage"
+  when: openwrt_reconcile_routing_plan.file_changed | bool
+
+- name: Rebuild runtime Xray state only after routing drift
+  ansible.builtin.raw: xp2p client service restart
+  when: openwrt_reconcile_routing_plan.file_changed | bool or openwrt_reconcile_routing_plan.runtime_changed | bool
+
+- name: Wait for runtime routing to match repaired fragment
+  ansible.builtin.raw: |
+    jq -e --slurpfile expected '{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json' \
+      '.routing.rules[-($expected[0].rules | length):] == $expected[0].rules' \
+      /etc/xp2p/.state/live/config-client/xray.json
+  register: openwrt_reconcile_runtime_ready
+  until: openwrt_reconcile_runtime_ready.rc == 0
+  retries: 12
+  delay: 5
+  changed_when: false

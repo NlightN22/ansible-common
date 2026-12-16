@@ -1,0 +1,31 @@
+---
+- name: Allocate local rendered inspection script
+  ansible.builtin.tempfile:
+    state: file
+    suffix: -openwrt-intercept-check
+  delegate_to: localhost
+  register: openwrt_intercept_check_local
+  changed_when: false
+
+- name: Run inspection through file transfer to avoid SSH command length limits
+  block:
+    - name: Render read-only LAN interception check
+      ansible.builtin.template:
+        src: intercept-healthcheck.sh.j2
+        dest: "{{ openwrt_intercept_check_local.path }}"
+        mode: '0600'
+      delegate_to: localhost
+      changed_when: false
+
+    - name: Check 3x-ui OpenWrt LAN intercept state
+      ansible.builtin.script: "{{ openwrt_intercept_check_local.path }}"
+      register: openwrt_xp2p_three_x_ui_intercept_state_healthcheck
+      changed_when: false
+      failed_when: false
+  always:
+    - name: Remove local rendered inspection script
+      ansible.builtin.file:
+        path: "{{ openwrt_intercept_check_local.path }}"
+        state: absent
+      delegate_to: localhost
+      changed_when: false

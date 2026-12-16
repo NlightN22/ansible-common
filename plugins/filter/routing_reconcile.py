@@ -1,0 +1,59 @@
+"""Compare owned Xray fragments without mistaking legitimate failover for drift."""
+
+from copy import deepcopy
+from ansible.errors import AnsibleFilterError
+
+
+def _canonical(value):
+    if isinstance(value, dict):
+        return {key: _canonical(item) for key, item in value.items()}
+    if isinstance(value, list):
+        # Destination and tag lists are sets; rule order remains significant.
+        items = [_canonical(item) for item in value]
+        return sorted(items) if all(isinstance(item, str) for item in items) else items
+    return value
+
+
+def xray_fragment_plan(expected, observed, candidate_tags=None):
+    if not isinstance(expected, dict) or not isinstance(expected.get("rules"), list):
+        raise AnsibleFilterError("Expected Xray fragment must contain a rules list")
+    observed = observed if isinstance(observed, dict) else {}
+    managed = observed.get("managed", {})
+    managed = managed if isinstance(managed, dict) else {}
+    runtime = observed.get("runtime", {})
+    runtime = runtime if isinstance(runtime, dict) else {}
+    candidates = set(candidate_tags or [])
+    actual_tags = {
+        rule.get("outboundTag") for rule in managed.get("rules", [])
+        if isinstance(rule, dict) and rule.get("outboundTag") in candidates
+    }
+    desired = deepcopy(expected)
+    # A healthy, selected fallback may replace all modeled proxy actions.
+    if len(actual_tags) == 1:
+        selected = next(iter(actual_tags))
+        for rule in desired["rules"]:
+            if rule.get("outboundTag") in candidates:
+                rule["outboundTag"] = selected
+    rules = desired["rules"]
+    runtime_rules = runtime.get("rules", [])
+    prelude = runtime_rules[:-len(rules)] if isinstance(runtime_rules, list) else []
+    unexpected_prelude = any(
+        not isinstance(rule, dict)
+        or not str(rule.get("ruleTag", "")).startswith("xp2p-")
+        for rule in prelude
+    )
+    return {
+        "desired": desired,
+        "file_changed": _canonical(managed) != _canonical(desired),
+        "runtime_changed": (
+            not isinstance(runtime_rules, list)
+            or unexpected_prelude
+            or len(runtime_rules) < len(rules)
+            or _canonical(runtime_rules[-len(rules):]) != _canonical(rules)
+        ),
+    }
+
+
+class FilterModule:
+    def filters(self):
+        return {"xray_fragment_plan": xray_fragment_plan}

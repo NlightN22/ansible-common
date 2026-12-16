@@ -39,7 +39,7 @@ def test_failover_lock_is_outside_xp2p_watched_config_directory():
     assert 'lock_dir="/var/run/${instance_name}.lock"' in FAILOVER_TEMPLATE
     assert 'lock_dir="${state_file}.lock"' not in FAILOVER_TEMPLATE
     assert 'state_file: "/var/lib/openwrt-transport-failover/' in (
-        ROOT / "roles/openwrt_transport_failover/tasks/main.yml"
+        ROOT / "roles/openwrt_transport_failover/tasks/context.yml"
     ).read_text(encoding="utf-8")
     assert 'Remove obsolete failover runtime state from the XP2P watched config directory' in (
         ROOT / "roles/openwrt_transport_failover/tasks/main.yml"
