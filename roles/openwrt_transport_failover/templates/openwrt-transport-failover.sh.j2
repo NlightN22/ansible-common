@@ -296,6 +296,7 @@ switch_routing_outbound() {
   [ -n "$current_tag" ] || current_tag="$(active_transport)"
   [ "$current_tag" = "$desired_tag" ] && return 0
   [ -f "$routing_file" ] || return 1
+  mkdir -p "$(dirname "$backup_file")"
   [ -f "$backup_file" ] || cp -p "$routing_file" "$backup_file"
   rollback_file="${state_file}.routing-rollback.$$"
   mkdir -p "$(dirname "$rollback_file")"
@@ -306,18 +307,11 @@ switch_routing_outbound() {
     set_transition_barrier 0 || true
     return 1
   fi
-  if ! xp2p client service restart >/dev/null 2>&1; then
-    mv "$rollback_file" "$routing_file"
-    xp2p client service restart >/dev/null 2>&1 || true
-    sleep 30
-    verify_active_xray_outbound && set_transition_barrier 0 || true
-    reconcile_state_with_routing
-    return 1
-  fi
+  # XP2P watches the final publication; do not request a second restart.
   sleep 30
   if ! socks_probe "$probe_urls" "$probe_destinations" "$probe_expectations" "$required_successes"; then
-    mv "$rollback_file" "$routing_file"
-    xp2p client service restart >/dev/null 2>&1 || true
+    "$route_control_helper" publish-xray-config "$routing_file" "$rollback_file" || return 1
+    rm -f "$rollback_file"
     sleep 30
     verify_active_xray_outbound && set_transition_barrier 0 || true
     reconcile_state_with_routing
@@ -325,8 +319,8 @@ switch_routing_outbound() {
   fi
   if [ "$(routing_active_xray_outbound)" != "$desired_tag" ]; then
     log "routing outbound drifted after probe; refusing to commit state for ${desired_tag}"
-    mv "$rollback_file" "$routing_file"
-    xp2p client service restart >/dev/null 2>&1 || true
+    "$route_control_helper" publish-xray-config "$routing_file" "$rollback_file" || return 1
+    rm -f "$rollback_file"
     sleep 30
     verify_active_xray_outbound && set_transition_barrier 0 || true
     reconcile_state_with_routing

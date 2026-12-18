@@ -9,6 +9,45 @@ usage() {
   exit 2
 }
 
+# Staging must be outside XP2P and on the destination filesystem.
+publish_config() {
+  target="$1"
+  candidate="$2"
+  jq -e '.rules | type == "array"' "$candidate" >/dev/null || return 1
+  staging_root='{{ openwrt_route_control_runtime_staging_dir | default("/etc/.infra-config-staging") }}'
+  target_dir="$(cd "$(dirname "$target")" && pwd -P)" || return 1
+  if [ -d "$staging_root" ]; then
+    staging_root="$(cd "$staging_root" && pwd -P)" || return 1
+  else
+    staging_parent="$(cd "$(dirname "$staging_root")" && pwd -P)" || return 1
+    staging_root="$staging_parent/$(basename "$staging_root")"
+  fi
+  case "$staging_root/" in "$target_dir/"*|/etc/xp2p/*) echo 'Unsafe watched staging location' >&2; return 1 ;; esac
+  mkdir -p "$staging_root" || return 1
+  chmod 0700 "$staging_root" || return 1
+  test "$(stat -c %d "$staging_root")" = "$(stat -c %d "$target_dir")" || {
+    echo 'Staging and target must share a filesystem' >&2; return 1;
+  }
+  work="$(mktemp -d "$staging_root/publish.XXXXXX")" || return 1
+  trap 'rm -rf "$work"' EXIT HUP INT TERM
+  jq -MSc . "$candidate" > "$work/new.normalized" || return 1
+  if [ -f "$target" ]; then
+    jq -MSc . "$target" > "$work/old.normalized" || return 1
+    if cmp -s "$work/new.normalized" "$work/old.normalized"; then
+      echo changed=false
+      return 0
+    fi
+  fi
+  cp "$candidate" "$work/final" || return 1
+  chmod 0600 "$work/final" || return 1
+  before=absent
+  [ ! -f "$target" ] || before="$(sha256sum "$target" | awk '{print $1}')"
+  after="$(sha256sum "$work/final" | awk '{print $1}')"
+  mv "$work/final" "$target" || return 1
+  logger -t openwrt-route-control "published config path=$target before=$before after=$after" || true
+  echo changed=true
+}
+
 [ "$#" -ge 2 ] || usage
 command="$1"
 
@@ -21,7 +60,11 @@ case "$command" in
       disabled)
         uci set "network.${rule_section}.disabled=1"
         ;;
-      *) usage ;;
+      publish-xray-config)
+    [ "$#" -eq 3 ] || usage
+    publish_config "$2" "$3"
+    ;;
+  *) usage ;;
     esac
     uci commit network
     /etc/init.d/network reload
@@ -39,7 +82,9 @@ case "$command" in
     candidate_tags_json="$4"
     [ -f "$routing_file" ] || exit 1
     command -v jq >/dev/null 2>&1 || exit 1
-    tmp_file="${routing_file}.route-control.$$"
+    # Generate a complete candidate outside watched configuration directories.
+    candidate="$(mktemp /tmp/route-control-candidate.XXXXXX)"
+    trap 'rm -f "$candidate"' EXIT HUP INT TERM
     jq -e . "$routing_file" >/dev/null
     jq --arg desired "$desired_tag" --argjson candidates "$candidate_tags_json" \
       '.rules |= map(
@@ -47,9 +92,15 @@ case "$command" in
         then .outboundTag = $desired
         else .
         end
-      )' "$routing_file" > "$tmp_file"
-    chmod --reference="$routing_file" "$tmp_file" 2>/dev/null || true
-    mv "$tmp_file" "$routing_file"
+      )' "$routing_file" > "$candidate"
+    # The publisher owns its cleanup trap; remove this candidate explicitly.
+    if publish_config "$routing_file" "$candidate"; then result=0; else result=$?; fi
+    rm -f "$candidate"
+    exit "$result"
+    ;;
+  publish-xray-config)
+    [ "$#" -eq 3 ] || usage
+    publish_config "$2" "$3"
     ;;
   *) usage ;;
 esac

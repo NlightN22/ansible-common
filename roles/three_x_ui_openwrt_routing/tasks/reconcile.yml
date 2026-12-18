@@ -21,14 +21,13 @@
     target='{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json'
     stage='/tmp/openwrt-reconcile-routing.json'
     jq -e '.rules | type == "array"' "$stage" >/dev/null
-    cp "$stage" "${target}.ansible-staging"
-    mv "${target}.ansible-staging" "$target"
+    /usr/libexec/openwrt-route-control-runtime publish-xray-config "$target" "$stage"
     rm -f "$stage"
   when: openwrt_reconcile_routing_plan.file_changed | bool
 
 - name: Rebuild runtime Xray state only after routing drift
   ansible.builtin.raw: xp2p client service restart
-  when: openwrt_reconcile_routing_plan.file_changed | bool or openwrt_reconcile_routing_plan.runtime_changed | bool
+  when: not (openwrt_reconcile_routing_plan.file_changed | bool) and openwrt_reconcile_routing_plan.runtime_changed | bool
 
 - name: Wait for runtime routing to match repaired fragment
   ansible.builtin.raw: |

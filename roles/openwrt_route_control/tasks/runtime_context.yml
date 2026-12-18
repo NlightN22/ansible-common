@@ -1,0 +1,12 @@
+---
+- name: Validate OpenWrt route-control runtime helper inputs
+  ansible.builtin.assert:
+    that:
+      - openwrt_route_control_runtime_helper_path | length > 0
+      - openwrt_route_control_runtime_rule_section | length > 0
+      - openwrt_route_control_runtime_route_section | length > 0
+    fail_msg: "OpenWrt route-control runtime helper inputs are incomplete."
+
+- name: Render OpenWrt route-control runtime helper
+  ansible.builtin.set_fact:
+    openwrt_route_control_runtime_helper_content: "{{ lookup('ansible.builtin.template', 'openwrt-route-control-runtime.sh.j2') }}"

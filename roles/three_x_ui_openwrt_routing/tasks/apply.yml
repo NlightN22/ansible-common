@@ -173,6 +173,11 @@
   register: openwrt_xp2p_three_x_ui_routing_remote_template_checksum
   changed_when: false
 
+- name: Install safe routing publication helper
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_route_control
+    tasks_from: runtime_helper
+
 - name: Copy 3x-ui OpenWrt routing template to router
   ansible.builtin.command:
     argv: >-
@@ -181,8 +186,9 @@
         + openwrt_xp2p_three_x_ui_scp_extra_args
         + ['-i', ansible_ssh_private_key_file, '-P', ansible_port | default(22) | string,
            openwrt_xp2p_three_x_ui_routing_cache_dir ~ '/' ~ openwrt_xp2p_three_x_ui_routing_star.id ~ '/routing.rules.after-xp2p-managed.json',
-           ansible_user | default('root') ~ '@' ~ ansible_host ~ ':' ~ openwrt_xp2p_three_x_ui_routing.remote_config_dir ~ '/routing.rules.after-xp2p-managed.json']
+           ansible_user | default('root') ~ '@' ~ ansible_host ~ ':/tmp/openwrt-routing-apply.json']
       }}
+  register: openwrt_routing_staged_copy
   changed_when: true
   when: >-
     (
@@ -197,6 +203,13 @@
       | regex_search('^[0-9a-fA-F]+')
     )
   delegate_to: localhost
+
+- name: Publish staged routing without intermediate watched files
+  ansible.builtin.raw: |
+    set -eu
+    /usr/libexec/openwrt-route-control-runtime publish-xray-config '{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json' /tmp/openwrt-routing-apply.json
+    rm -f /tmp/openwrt-routing-apply.json
+  when: openwrt_routing_staged_copy.changed | default(false) | bool
 
 - name: Validate remote 3x-ui OpenWrt routing files before service settle
   ansible.builtin.raw: |

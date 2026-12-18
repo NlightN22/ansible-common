@@ -32,7 +32,7 @@
     openwrt_transport_failover_intercept_failover_socks_port: "{{ openwrt_transport_failover_routing.socks_port }}"
     openwrt_transport_failover_intercept_failover_routing_file: "{{ openwrt_transport_failover_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json"
     openwrt_transport_failover_intercept_failover_state_file: "/var/lib/openwrt-transport-failover/{{ openwrt_transport_failover_intercept_failover.instance_name | default('openwrt-transport-failover') }}.state"
-    openwrt_transport_failover_intercept_failover_backup_file: "{{ openwrt_transport_failover_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json.failover-base"
+    openwrt_transport_failover_intercept_failover_backup_file: "/var/lib/openwrt-transport-failover/{{ openwrt_transport_failover_intercept_failover.instance_name | default('openwrt-transport-failover') }}.routing-base.json"
     openwrt_route_control_runtime_helper_path: /usr/libexec/openwrt-route-control-runtime
     openwrt_transport_failover_candidates: "{{ openwrt_transport_candidates }}"
 

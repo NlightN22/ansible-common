@@ -74,6 +74,23 @@
   changed_when: "'changed=true' in openwrt_transport_failover_intercept_failover_service_install.stdout"
   when: openwrt_transport_failover_intercept_failover_enabled | bool
 
+- name: Relocate historic routing backup out of the watched config tree
+  ansible.builtin.raw: |
+    set -eu
+    old='{{ openwrt_transport_failover_routing.remote_config_dir }}/routing.rules.after-xp2p-managed.json.failover-base'
+    target='{{ openwrt_transport_failover_intercept_failover_backup_file }}'
+    if [ -f "$old" ]; then
+      mkdir -p "$(dirname "$target")"
+      [ -f "$target" ] || cp -p "$old" "$target"
+      cmp -s "$old" "$target" || { echo 'Existing backup differs; preserving both' >&2; exit 1; }
+      rm "$old"
+      echo changed=true
+    else
+      echo changed=false
+    fi
+  register: openwrt_transport_failover_backup_migration
+  changed_when: "'changed=true' in openwrt_transport_failover_backup_migration.stdout"
+
 - name: Enable and start OpenWrt transport LAN intercept failover procd service
   ansible.builtin.raw: |
     changed=false
