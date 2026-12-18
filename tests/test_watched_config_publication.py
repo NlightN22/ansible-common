@@ -81,3 +81,17 @@ def test_outbound_noop_preserves_live_file(publisher):
     result = subprocess.run([str(script), 'replace-xray-outbound', str(target), 'old', '["old","new"]'], capture_output=True, text=True)
     assert result.returncode == 0, result.stderr
     assert target.stat().st_mtime_ns == before
+
+
+def test_cross_filesystem_staging_is_rejected(publisher, tmp_path):
+    import tempfile
+    if not Path('/dev/shm').is_dir() or os.stat('/dev/shm').st_dev == os.stat(tmp_path).st_dev:
+        pytest.skip('Requires a separate staging filesystem')
+    script, target, _ = publisher
+    before = target.read_bytes()
+    with tempfile.TemporaryDirectory(dir='/dev/shm') as other:
+        script.write_text(script.read_text().replace(str(tmp_path / 'stage'), other))
+        result = run(publisher, '{"rules":[{"outboundTag":"new"}]}')
+        assert result.returncode != 0
+        assert 'share a filesystem' in result.stderr
+        assert target.read_bytes() == before

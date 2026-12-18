@@ -25,7 +25,12 @@ publish_config() {
   case "$staging_root/" in "$target_dir/"*|/etc/xp2p/*) echo 'Unsafe watched staging location' >&2; return 1 ;; esac
   mkdir -p "$staging_root" || return 1
   chmod 0700 "$staging_root" || return 1
-  test "$(stat -c %d "$staging_root")" = "$(stat -c %d "$target_dir")" || {
+  filesystem_id() {
+    awk -v path="$1" '{ if ($5 == "/" || path == $5 || index(path, $5 "/") == 1) { if (length($5) > n) {n=length($5); id=$3} } } END {print id}' /proc/self/mountinfo
+  }
+  staging_fs="$(filesystem_id "$staging_root")"
+  target_fs="$(filesystem_id "$target_dir")"
+  test -n "$staging_fs" && test "$staging_fs" = "$target_fs" || {
     echo 'Staging and target must share a filesystem' >&2; return 1;
   }
   work="$(mktemp -d "$staging_root/publish.XXXXXX")" || return 1
