@@ -1,0 +1,7 @@
+---
+- name: Apply persistent OpenWrt reverse SSH tunnel
+  hosts: "{{ target_group | mandatory }}"
+  gather_facts: false
+  serial: 1
+  roles:
+    - role: ansible_common.core.openwrt_reverse_ssh

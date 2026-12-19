@@ -1,0 +1,12 @@
+---
+openwrt_reverse_ssh_service_name: secure-reverse-ssh
+openwrt_reverse_ssh_server_host: ""
+openwrt_reverse_ssh_server_port: 22
+openwrt_reverse_ssh_server_user: root
+openwrt_reverse_ssh_identity_file: /etc/dropbear/dropbear_ed25519_host_key
+openwrt_reverse_ssh_remote_bind_address: 127.0.0.1
+openwrt_reverse_ssh_remote_port: 0
+openwrt_reverse_ssh_target_host: 127.0.0.1
+openwrt_reverse_ssh_target_port: 22
+openwrt_reverse_ssh_keepalive_seconds: 30
+openwrt_reverse_ssh_known_hosts_file: /root/.ssh/known_hosts
