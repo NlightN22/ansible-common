@@ -10,3 +10,4 @@ openwrt_reverse_ssh_target_host: 127.0.0.1
 openwrt_reverse_ssh_target_port: 22
 openwrt_reverse_ssh_keepalive_seconds: 30
 openwrt_reverse_ssh_known_hosts_file: /root/.ssh/known_hosts
+openwrt_reverse_ssh_supervisor: procd

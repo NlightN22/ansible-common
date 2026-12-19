@@ -12,6 +12,8 @@ def test_reverse_ssh_role_uses_procd_and_unlimited_respawn():
     assert "-N -T" in tasks
     assert "UserKnownHostsFile=" in tasks
     assert "restart" in tasks
+    assert "::respawn:/usr/libexec/" in tasks
+    assert "kill -HUP 1" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():
