@@ -1,0 +1,109 @@
+#!/bin/sh
+set -eu
+
+usage() {
+  echo "Usage: $0 start --hub HOST --hub-key 'TYPE BASE64' --controller-key 'TYPE BASE64 COMMENT' --remote-port PORT" >&2
+  exit 2
+}
+
+mode="${1:-}"
+[ -n "$mode" ] || usage
+shift
+
+hub=''
+hub_port='22'
+hub_key=''
+controller_key=''
+remote_port=''
+identity_file='/etc/dropbear/dropbear_ed25519_host_key'
+target_port='22'
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    --hub) hub="${2:-}"; shift 2 ;;
+    --hub-port) hub_port="${2:-}"; shift 2 ;;
+    --hub-key) hub_key="${2:-}"; shift 2 ;;
+    --controller-key) controller_key="${2:-}"; shift 2 ;;
+    --remote-port) remote_port="${2:-}"; shift 2 ;;
+    --identity-file) identity_file="${2:-}"; shift 2 ;;
+    --target-port) target_port="${2:-}"; shift 2 ;;
+    *) usage ;;
+  esac
+done
+
+[ -n "$hub" ] || usage
+[ -n "$hub_key" ] || usage
+[ -n "$controller_key" ] || usage
+[ -n "$remote_port" ] || usage
+
+known_host="$hub"
+[ "$hub_port" = 22 ] || known_host="[$hub]:$hub_port"
+known_hosts='/root/.ssh/known_hosts'
+authorized_keys='/etc/dropbear/authorized_keys'
+pid_file="/var/run/reverse-ssh-bootstrap-${remote_port}.pid"
+log_file="/tmp/reverse-ssh-bootstrap-${remote_port}.log"
+
+public_key() {
+  dropbearkey -y -f "$identity_file" 2>/dev/null | awk '/^ssh-/{print; exit}'
+}
+
+run_loop() {
+  while true; do
+    dbclient -N -T -K 30 \
+      -i "$identity_file" \
+      -o ExitOnForwardFailure=yes \
+      -o "UserKnownHostsFile=$known_hosts" \
+      -p "$hub_port" \
+      -R "127.0.0.1:${remote_port}:127.0.0.1:${target_port}" \
+      "root@$hub" >>"$log_file" 2>&1 || true
+    sleep 5
+  done
+}
+
+case "$mode" in
+  loop)
+    run_loop
+    ;;
+  start)
+    command -v dbclient >/dev/null
+    command -v dropbearkey >/dev/null
+    command -v start-stop-daemon >/dev/null
+    test -r "$identity_file"
+
+    mkdir -p /root/.ssh /etc/dropbear
+    chmod 0700 /root/.ssh
+    touch "$known_hosts" "$authorized_keys"
+    chmod 0600 "$known_hosts" "$authorized_keys"
+
+    grep -qxF "$known_host $hub_key" "$known_hosts" || printf '%s %s\n' "$known_host" "$hub_key" >> "$known_hosts"
+    grep -qxF "$controller_key" "$authorized_keys" || printf '%s\n' "$controller_key" >> "$authorized_keys"
+
+    router_key="$(public_key)"
+    [ -n "$router_key" ]
+
+    if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
+      state='already-running'
+    else
+      rm -f "$pid_file"
+      : > "$log_file"
+      start-stop-daemon -S -b -m -p "$pid_file" -x "$0" -- loop \
+        --hub "$hub" \
+        --hub-port "$hub_port" \
+        --hub-key "$hub_key" \
+        --controller-key "$controller_key" \
+        --remote-port "$remote_port" \
+        --identity-file "$identity_file" \
+        --target-port "$target_port"
+      state='started'
+    fi
+
+    echo "BOOTSTRAP_STATE=$state"
+    echo "ROUTER_PUBLIC_KEY=$router_key"
+    echo "REMOTE_LISTENER=127.0.0.1:$remote_port"
+    echo "PID_FILE=$pid_file"
+    echo "LOG_FILE=$log_file"
+    ;;
+  *)
+    usage
+    ;;
+esac
