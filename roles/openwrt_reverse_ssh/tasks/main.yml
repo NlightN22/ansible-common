@@ -15,7 +15,6 @@
   ansible.builtin.raw: |
     set -eu
     command -v dbclient >/dev/null
-    command -v od >/dev/null
     test -r '{{ openwrt_reverse_ssh_identity_file }}'
     test -r '{{ openwrt_reverse_ssh_known_hosts_file }}'
     {% if openwrt_reverse_ssh_server_port | int == 22 %}
