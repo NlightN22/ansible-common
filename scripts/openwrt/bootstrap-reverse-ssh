@@ -52,7 +52,6 @@ run_loop() {
     dbclient -N -T -K 30 \
       -i "$identity_file" \
       -o ExitOnForwardFailure=yes \
-      -o "UserKnownHostsFile=$known_hosts" \
       -p "$hub_port" \
       -R "127.0.0.1:${remote_port}:127.0.0.1:${target_port}" \
       "root@$hub" >>"$log_file" 2>&1 || true

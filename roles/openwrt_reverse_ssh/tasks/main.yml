@@ -56,7 +56,6 @@
       /usr/bin/dbclient -N -T -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
         -i '{{ openwrt_reverse_ssh_identity_file }}' \
         -o 'ExitOnForwardFailure=yes' \
-        -o 'UserKnownHostsFile={{ openwrt_reverse_ssh_known_hosts_file }}' \
         -p '{{ openwrt_reverse_ssh_server_port }}' \
         -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}' \
         '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' &
@@ -95,6 +94,7 @@
     start_service() {
       procd_open_instance
       procd_set_param command /usr/libexec/{{ openwrt_reverse_ssh_service_name }}
+      procd_set_param env HOME=/root
       procd_set_param respawn 3600 5 0
       procd_set_param stdout 1
       procd_set_param stderr 1

@@ -10,7 +10,7 @@ def test_reverse_ssh_role_uses_procd_lifecycle_and_unlimited_respawn():
     assert "USE_PROCD=1" in tasks
     assert "procd_set_param respawn 3600 5 0" in tasks
     assert "-N -T" in tasks
-    assert "UserKnownHostsFile=" in tasks
+    assert "procd_set_param env HOME=/root" in tasks
     assert "ExitOnForwardFailure=yes" in tasks
     assert "restart" in tasks
     assert "session_lifetime_seconds" in tasks
