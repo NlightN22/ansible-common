@@ -11,3 +11,6 @@ openwrt_reverse_ssh_target_port: 22
 openwrt_reverse_ssh_keepalive_seconds: 30
 openwrt_reverse_ssh_known_hosts_file: /root/.ssh/known_hosts
 openwrt_reverse_ssh_supervisor: procd
+openwrt_reverse_ssh_session_lifetime_seconds: 43200
+openwrt_reverse_ssh_session_jitter_seconds: 3600
+openwrt_reverse_ssh_reconnect_delay_seconds: 5

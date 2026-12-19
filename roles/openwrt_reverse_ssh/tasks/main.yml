@@ -6,17 +6,82 @@
       - openwrt_reverse_ssh_server_port | int > 0
       - openwrt_reverse_ssh_remote_port | int > 0
       - openwrt_reverse_ssh_target_port | int > 0
-      - openwrt_reverse_ssh_supervisor in ['procd', 'inittab']
-    fail_msg: "Reverse SSH requires a server host and valid server, remote, and target ports."
+      - openwrt_reverse_ssh_session_lifetime_seconds | int > 0
+      - openwrt_reverse_ssh_session_jitter_seconds | int >= 0
+      - openwrt_reverse_ssh_supervisor == 'procd'
+    fail_msg: "Reverse SSH requires valid endpoints and the audited procd supervisor."
 
 - name: Verify reverse SSH prerequisites
   ansible.builtin.raw: |
     set -eu
     command -v dbclient >/dev/null
+    command -v od >/dev/null
     test -r '{{ openwrt_reverse_ssh_identity_file }}'
     test -r '{{ openwrt_reverse_ssh_known_hosts_file }}'
-    grep -q '^{{ openwrt_reverse_ssh_server_host | regex_escape }}[[:space:]]' '{{ openwrt_reverse_ssh_known_hosts_file }}'
+    {% if openwrt_reverse_ssh_server_port | int == 22 %}
+    known_host='{{ openwrt_reverse_ssh_server_host }}'
+    {% else %}
+    known_host='[{{ openwrt_reverse_ssh_server_host }}]:{{ openwrt_reverse_ssh_server_port }}'
+    {% endif %}
+    grep -q "^${known_host}[[:space:]]" '{{ openwrt_reverse_ssh_known_hosts_file }}'
+    dbclient -o help 2>&1 | grep -q 'ExitOnForwardFailure'
   changed_when: false
+
+- name: Deploy reverse SSH lifecycle runner
+  ansible.builtin.raw: |
+    set -eu
+    target='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}'
+    temporary="${target}.ansible.$$"
+    cat > "$temporary" <<'EOF'
+    #!/bin/sh
+    set -u
+    child=''
+    timer=''
+    stop() {
+      [ -z "$timer" ] || kill "$timer" 2>/dev/null || true
+      [ -z "$child" ] || kill "$child" 2>/dev/null || true
+      [ -z "$timer" ] || wait "$timer" 2>/dev/null || true
+      [ -z "$child" ] || wait "$child" 2>/dev/null || true
+      exit 0
+    }
+    trap stop TERM INT
+    while true; do
+      random_value="$(od -An -N4 -tu4 /dev/urandom 2>/dev/null | tr -d ' ')"
+      [ -n "$random_value" ] || random_value="$(date +%s)"
+      jitter='{{ openwrt_reverse_ssh_session_jitter_seconds }}'
+      if [ "$jitter" -gt 0 ]; then
+        lifetime=$(({{ openwrt_reverse_ssh_session_lifetime_seconds }} + random_value % (jitter + 1)))
+      else
+        lifetime='{{ openwrt_reverse_ssh_session_lifetime_seconds }}'
+      fi
+      /usr/bin/dbclient -N -T -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
+        -i '{{ openwrt_reverse_ssh_identity_file }}' \
+        -o 'ExitOnForwardFailure=yes' \
+        -o 'UserKnownHostsFile={{ openwrt_reverse_ssh_known_hosts_file }}' \
+        -p '{{ openwrt_reverse_ssh_server_port }}' \
+        -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}' \
+        '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' &
+      child=$!
+      (sleep "$lifetime"; kill "$child" 2>/dev/null || true) &
+      timer=$!
+      wait "$child" 2>/dev/null || true
+      child=''
+      kill "$timer" 2>/dev/null || true
+      wait "$timer" 2>/dev/null || true
+      timer=''
+      sleep '{{ openwrt_reverse_ssh_reconnect_delay_seconds }}'
+    done
+    EOF
+    chmod 0755 "$temporary"
+    if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
+      rm -f "$temporary"
+      echo unchanged
+    else
+      mv "$temporary" "$target"
+      echo changed
+    fi
+  register: openwrt_reverse_ssh_runner_deploy
+  changed_when: openwrt_reverse_ssh_runner_deploy.stdout | trim == 'changed'
 
 - name: Deploy reverse SSH procd service
   ansible.builtin.raw: |
@@ -25,21 +90,12 @@
     temporary="${target}.ansible.$$"
     cat > "$temporary" <<'EOF'
     #!/bin/sh /etc/rc.common
-
     USE_PROCD=1
     START=95
     STOP=10
-
     start_service() {
       procd_open_instance
-      procd_set_param command /usr/bin/dbclient
-      procd_append_param command -N -T
-      procd_append_param command -K '{{ openwrt_reverse_ssh_keepalive_seconds }}'
-      procd_append_param command -i '{{ openwrt_reverse_ssh_identity_file }}'
-      procd_append_param command -o 'UserKnownHostsFile={{ openwrt_reverse_ssh_known_hosts_file }}'
-      procd_append_param command -p '{{ openwrt_reverse_ssh_server_port }}'
-      procd_append_param command -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}'
-      procd_append_param command '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}'
+      procd_set_param command /usr/libexec/{{ openwrt_reverse_ssh_service_name }}
       procd_set_param respawn 3600 5 0
       procd_set_param stdout 1
       procd_set_param stderr 1
@@ -56,30 +112,38 @@
     fi
   register: openwrt_reverse_ssh_service_deploy
   changed_when: openwrt_reverse_ssh_service_deploy.stdout | trim == 'changed'
-  when: openwrt_reverse_ssh_supervisor == 'procd'
+
+- name: Remove legacy inittab registration without reloading PID 1
+  ansible.builtin.raw: |
+    set -eu
+    temporary="/etc/inittab.ansible.$$"
+    awk -v runner='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}' 'index($0, runner) == 0 { print }' /etc/inittab > "$temporary"
+    if cmp -s "$temporary" /etc/inittab; then
+      rm -f "$temporary"
+      echo unchanged
+    else
+      cp -a /etc/inittab '/etc/inittab.before-{{ openwrt_reverse_ssh_service_name }}-cleanup'
+      mv "$temporary" /etc/inittab
+      echo changed
+    fi
+  register: openwrt_reverse_ssh_inittab_cleanup
+  changed_when: openwrt_reverse_ssh_inittab_cleanup.stdout | trim == 'changed'
 
 - name: Enable reverse SSH service at boot
   ansible.builtin.raw: |
-    set -eu
     service='/etc/init.d/{{ openwrt_reverse_ssh_service_name }}'
-    if "$service" enabled; then
-      echo unchanged
-    else
-      "$service" enable
-      echo changed
-    fi
+    if "$service" enabled; then echo unchanged; else "$service" enable; echo changed; fi
   register: openwrt_reverse_ssh_service_enable
   changed_when: openwrt_reverse_ssh_service_enable.stdout | trim == 'changed'
-  when: openwrt_reverse_ssh_supervisor == 'procd'
 
-- name: Reconcile reverse SSH service
+- name: Reconcile reverse SSH service without flapping unchanged sessions
   ansible.builtin.raw: |
     set -eu
     service='/etc/init.d/{{ openwrt_reverse_ssh_service_name }}'
-    if [ '{{ openwrt_reverse_ssh_service_deploy.changed | bool | lower }}' = true ]; then
+    if [ '{{ (openwrt_reverse_ssh_runner_deploy.changed or openwrt_reverse_ssh_service_deploy.changed) | bool | lower }}' = true ]; then
       "$service" restart
       echo changed
-    elif pgrep -f '^/usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:' >/dev/null; then
+    elif pgrep -f '^/bin/sh /usr/libexec/{{ openwrt_reverse_ssh_service_name }}$' >/dev/null; then
       echo unchanged
     else
       "$service" start
@@ -87,86 +151,9 @@
     fi
   register: openwrt_reverse_ssh_service_reconcile
   changed_when: openwrt_reverse_ssh_service_reconcile.stdout | trim == 'changed'
-  when: openwrt_reverse_ssh_supervisor == 'procd'
 
-- name: Deploy reverse SSH inittab runner
+- name: Verify reverse SSH processes
   ansible.builtin.raw: |
-    set -eu
-    target='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}'
-    temporary="${target}.ansible.$$"
-    cat > "$temporary" <<'EOF'
-    #!/bin/sh
-
-    child=''
-    stop() {
-      [ -z "$child" ] || kill "$child" 2>/dev/null || true
-      [ -z "$child" ] || wait "$child" 2>/dev/null || true
-      exit 0
-    }
-    trap stop TERM INT
-
-    while true; do
-      /usr/bin/dbclient -N -T \
-        -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
-        -i '{{ openwrt_reverse_ssh_identity_file }}' \
-        -o 'UserKnownHostsFile={{ openwrt_reverse_ssh_known_hosts_file }}' \
-        -p '{{ openwrt_reverse_ssh_server_port }}' \
-        -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}' \
-        '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' &
-      child=$!
-      wait "$child" || true
-      child=''
-      sleep 5
-    done
-    EOF
-    chmod 0755 "$temporary"
-    if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
-      rm -f "$temporary"
-      echo unchanged
-    else
-      mv "$temporary" "$target"
-      echo changed
-    fi
-  register: openwrt_reverse_ssh_inittab_runner_deploy
-  changed_when: openwrt_reverse_ssh_inittab_runner_deploy.stdout | trim == 'changed'
-  when: openwrt_reverse_ssh_supervisor == 'inittab'
-
-- name: Register reverse SSH runner with inittab
-  ansible.builtin.raw: |
-    set -eu
-    inittab='/etc/inittab'
-    entry='::respawn:/usr/libexec/{{ openwrt_reverse_ssh_service_name }}'
-    temporary="${inittab}.ansible.$$"
-    awk -v runner='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}' -v entry="$entry" '
-      index($0, runner) == 0 { print }
-      END { print entry }
-    ' "$inittab" > "$temporary"
-    if cmp -s "$temporary" "$inittab"; then
-      rm -f "$temporary"
-      echo unchanged
-    else
-      cp -a "$inittab" "${inittab}.before-{{ openwrt_reverse_ssh_service_name }}"
-      mv "$temporary" "$inittab"
-      kill -HUP 1
-      echo changed
-    fi
-  register: openwrt_reverse_ssh_inittab_register
-  changed_when: openwrt_reverse_ssh_inittab_register.stdout | trim == 'changed'
-  when: openwrt_reverse_ssh_supervisor == 'inittab'
-
-- name: Wait for inittab reverse SSH runner
-  ansible.builtin.raw: |
-    attempts=0
-    while [ "$attempts" -lt 10 ]; do
-      pgrep -f '^/bin/sh /usr/libexec/{{ openwrt_reverse_ssh_service_name }}$' >/dev/null && exit 0
-      attempts=$((attempts + 1))
-      sleep 1
-    done
-    exit 1
-  changed_when: false
-  when: openwrt_reverse_ssh_supervisor == 'inittab'
-
-- name: Verify reverse SSH process
-  ansible.builtin.raw: >-
+    pgrep -af '^/bin/sh /usr/libexec/{{ openwrt_reverse_ssh_service_name }}$'
     pgrep -af '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
   changed_when: false

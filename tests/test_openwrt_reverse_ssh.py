@@ -4,16 +4,18 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_reverse_ssh_role_uses_procd_and_unlimited_respawn():
+def test_reverse_ssh_role_uses_procd_lifecycle_and_unlimited_respawn():
     tasks = (ROOT / "roles/openwrt_reverse_ssh/tasks/main.yml").read_text()
 
     assert "USE_PROCD=1" in tasks
     assert "procd_set_param respawn 3600 5 0" in tasks
     assert "-N -T" in tasks
     assert "UserKnownHostsFile=" in tasks
+    assert "ExitOnForwardFailure=yes" in tasks
     assert "restart" in tasks
-    assert "::respawn:/usr/libexec/" in tasks
-    assert "kill -HUP 1" in tasks
+    assert "session_lifetime_seconds" in tasks
+    assert "/dev/urandom" in tasks
+    assert "kill -HUP 1" not in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():
