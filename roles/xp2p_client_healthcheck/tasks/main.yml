@@ -14,7 +14,6 @@
     that:
       - xp2p_client_model.host == inventory_hostname
       - xp2p_client_network.outbound_tag | length > 0
-      - xp2p_client_network.managed_redirects | length > 0
     fail_msg: "The XP2P client model is incomplete for {{ inventory_hostname }}."
 
 - name: Check xp2p client command

@@ -199,6 +199,57 @@ class XP2PModelTests(unittest.TestCase):
             ["proxy-overlay-a-example-test", "proxy-relay-a-example-test"],
         )
 
+    def test_xhttp_management_intent_preserves_transport_and_credential(self) -> None:
+        architecture_model = {
+            "networks": {
+                "management": {
+                    "id": "management",
+                    "type": "xp2p",
+                    "hub": "hub.example.test",
+                    "endpoint_name": "rt.example.test",
+                    "endpoint_host": "192.0.2.10",
+                    "endpoint_port": 443,
+                    "server_name": "rt.example.test",
+                    "outbound_tag": "proxy-rt-example-test",
+                    "server": {"profile": "vless-xhttp-tls"},
+                    "client": {
+                        "mode": "proxy",
+                        "xhttp": {
+                            "path": "/xp2p/management",
+                            "host": "rt.example.test",
+                            "mode": "stream-one",
+                            "max_connections": 1,
+                        },
+                    },
+                    "peers": {
+                        "router-a": {
+                            "host": "router-a",
+                            "user": "router-a",
+                            "password": "00000000-0000-4000-8000-000000000001",
+                        }
+                    },
+                }
+            }
+        }
+
+        intent = self.module.xp2p_client_endpoint_intents(architecture_model, "router-a")[0]
+
+        self.assertEqual(intent["profile"], "vless-xhttp-tls")
+        self.assertEqual(intent["protocol"], "vless")
+        self.assertEqual(intent["transport"], "xhttp")
+        self.assertEqual(intent["security"], "tls")
+        self.assertEqual(intent["flow"], "")
+        self.assertEqual(intent["password"], "00000000-0000-4000-8000-000000000001")
+        self.assertEqual(
+            intent["xhttp"],
+            {
+                "path": "/xp2p/management",
+                "host": "rt.example.test",
+                "mode": "stream-one",
+                "max_connections": 1,
+            },
+        )
+
     def test_single_source_apply_role_preserves_sibling_endpoints(self) -> None:
         role_path = MODULE_PATH.parents[2] / "roles" / "xp2p_client_endpoints" / "tasks" / "apply.yml"
         apply_tasks = role_path.read_text(encoding="utf-8")

@@ -132,6 +132,13 @@ def _endpoint_intent_from_xp2p(network_id: str, network: dict[str, Any], node_id
     address = network.get("endpoint_address") or source.get("endpoint_address") or network.get("endpoint_host") or source.get("endpoint_host") or host_name
     host = address
     tag = network.get("outbound_tag") or source.get("outbound_tag") or _endpoint_tag(network.get("endpoint_name") or host)
+    client_defaults = network.get("client", {})
+    if not isinstance(client_defaults, dict):
+        client_defaults = {}
+    xhttp = client.get("xhttp", client_defaults.get("xhttp", network.get("xhttp")))
+    profile = client.get("profile") or client_defaults.get("profile") or network.get("profile") or source.get("profile")
+    if not profile and isinstance(network.get("server"), dict):
+        profile = network["server"].get("profile")
     return {
         "tag": tag,
         "host": host,
@@ -140,7 +147,13 @@ def _endpoint_intent_from_xp2p(network_id: str, network: dict[str, Any], node_id
         "server_name": network.get("server_name") or source.get("server_name") or network.get("endpoint_name") or host,
         "sni": network.get("server_name") or source.get("server_name") or network.get("endpoint_name") or host,
         "user": client.get("user") or client.get("email") or client.get("id") or client.get("host"),
-        "protocol": network.get("protocol") or source.get("protocol") or "trojan",
+        "password": client.get("password"),
+        "profile": profile or "trojan-tls",
+        "protocol": client.get("protocol") or client_defaults.get("protocol") or network.get("protocol") or source.get("protocol") or ("vless" if profile == "vless-xhttp-tls" else "trojan"),
+        "transport": client.get("transport") or client_defaults.get("transport") or ("xhttp" if profile == "vless-xhttp-tls" else "tcp"),
+        "security": client.get("security") or client_defaults.get("security") or "tls",
+        "flow": client.get("flow", client_defaults.get("flow", "")),
+        "xhttp": deepcopy(xhttp) if isinstance(xhttp, dict) else None,
         "source": f"xp2p:{network_id}",
         "state": client.get("state", "present"),
     }
@@ -162,6 +175,7 @@ def _endpoint_intent_from_xray_overlay(network_id: str, network: dict[str, Any],
     host_name = endpoint.get("host")
     address = endpoint.get("address") or host_name
     host = address
+    protocol = panel.get("protocol") or network.get("protocol") or source.get("protocol") or "trojan"
     return {
         "tag": network.get("outbound_tag") or source.get("outbound_tag") or _endpoint_tag(host_name),
         "host": host,
@@ -170,7 +184,8 @@ def _endpoint_intent_from_xray_overlay(network_id: str, network: dict[str, Any],
         "server_name": endpoint.get("server_name") or endpoint.get("sni") or host_name,
         "sni": endpoint.get("sni") or endpoint.get("server_name") or host_name,
         "user": client.get("user") or client.get("email") or client.get("id") or client.get("host"),
-        "protocol": panel.get("protocol") or network.get("protocol") or source.get("protocol") or "trojan",
+        "profile": endpoint.get("profile") or panel.get("profile") or ("trojan-tls" if protocol == "trojan" else "vless-tls-vision"),
+        "protocol": protocol,
         "source": f"three_x_ui:{network_id}",
         "state": client.get("state", "present"),
         "heartbeat_mode": endpoint.get("heartbeat_mode") or network.get("heartbeat_mode") or source.get("heartbeat_mode") or "auto",
@@ -198,7 +213,7 @@ def xp2p_client_endpoint_intents(model: dict[str, Any], node_id: str) -> list[di
             intent = None
         if intent is None:
             continue
-        missing = [field for field in ("tag", "host", "port", "user", "protocol", "source", "state") if not intent.get(field)]
+        missing = [field for field in ("tag", "host", "port", "user", "protocol", "profile", "source", "state") if not intent.get(field)]
         if missing:
             raise AnsibleFilterError(
                 f"XP2P endpoint intent {intent.get('source', network_id)!r} for {node_id!r} is missing {', '.join(missing)}"
