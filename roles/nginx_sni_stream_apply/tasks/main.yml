@@ -42,6 +42,7 @@
   loop_control:
     label: "{{ item.item.source }}"
   when: item.stat.exists
+  notify: Reload nginx after SNI validation
 
 - name: Preserve nginx files before first SNI migration
   ansible.builtin.copy:
