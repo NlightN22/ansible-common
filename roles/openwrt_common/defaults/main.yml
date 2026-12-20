@@ -8,3 +8,6 @@ openwrt_healthcheck_urls: []
 openwrt_timezone_name: ""
 openwrt_posix_timezone: ""
 openwrt_root_shell: /bin/bash
+openwrt_manage_identity: true
+openwrt_manage_root_shell: true
+openwrt_manage_healthcheck_script: true

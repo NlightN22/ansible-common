@@ -3,6 +3,7 @@
   ansible.builtin.raw: uci -q get system.@system[0].hostname || cat /proc/sys/kernel/hostname
   register: openwrt_current_hostname
   changed_when: false
+  when: openwrt_manage_identity | bool
 
 - name: Read current OpenWrt timezone
   ansible.builtin.raw: |
@@ -12,6 +13,7 @@
     uci -q get system.@system[0].timezone || true
   register: openwrt_current_timezone
   changed_when: false
+  when: openwrt_manage_identity | bool
 
 - name: Configure OpenWrt hostname
   ansible.builtin.raw: |
@@ -19,6 +21,7 @@
     uci commit system
     /etc/init.d/system reload || true
   when:
+    - openwrt_manage_identity | bool
     - openwrt_current_hostname.stdout | trim != inventory_hostname
   changed_when: true
 
@@ -29,6 +32,7 @@
     uci commit system
     /etc/init.d/system reload || true
   when:
+    - openwrt_manage_identity | bool
     - openwrt_timezone_name | length > 0
     - openwrt_posix_timezone | length > 0
     - >-
@@ -74,6 +78,7 @@
   ansible.builtin.raw: "awk -F: '$1 == \"root\" { print $7 }' /etc/passwd"
   register: openwrt_current_root_shell
   changed_when: false
+  when: openwrt_manage_root_shell | bool
 
 - name: Ensure OpenWrt root shell is listed
   ansible.builtin.raw: |
@@ -87,6 +92,7 @@
     fi
   register: openwrt_shells_update
   changed_when: openwrt_shells_update.stdout | trim == 'changed'
+  when: openwrt_manage_root_shell | bool
 
 - name: Configure OpenWrt root shell
   ansible.builtin.raw: |
@@ -94,12 +100,15 @@
     awk -F: 'BEGIN { OFS = ":" } $1 == "root" { $7 = "{{ openwrt_root_shell }}" } { print }' /etc/passwd > "$tmp_passwd"
     cat "$tmp_passwd" > /etc/passwd
     rm -f "$tmp_passwd"
-  when: openwrt_current_root_shell.stdout | trim != openwrt_root_shell
+  when:
+    - openwrt_manage_root_shell | bool
+    - openwrt_current_root_shell.stdout | trim != openwrt_root_shell
   changed_when: true
 
 - name: Ensure managed scripts directory exists
   ansible.builtin.raw: "mkdir -p {{ openwrt_managed_scripts_dir }}"
   changed_when: false
+  when: openwrt_manage_healthcheck_script | bool
 
 - name: Deploy OpenWrt healthcheck script
   ansible.builtin.raw: |
@@ -131,8 +140,10 @@
     fi
   register: openwrt_deploy_healthcheck
   changed_when: openwrt_deploy_healthcheck.stdout | trim == 'changed'
+  when: openwrt_manage_healthcheck_script | bool
 
 - name: Run OpenWrt healthcheck script
   ansible.builtin.raw: "{{ openwrt_managed_scripts_dir }}/{{ openwrt_healthcheck_script_name }}"
   register: openwrt_healthcheck
   changed_when: false
+  when: openwrt_manage_healthcheck_script | bool
