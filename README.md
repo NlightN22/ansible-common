@@ -23,6 +23,7 @@ This collection is intended to hold logic that can be reused by multiple Ansible
 - `plugins/filter/model.py`: filters for model loading, validation, normalization, and access helpers.
 - `docs/model_contract.md`: version 1 architecture model contract.
 - `docs/consumer_projects.md`: wrapper playbook and project boundary guidance.
+- `scripts/install-ssh-authorized-key.sh`: inventory SSH key installation and standalone Linux/OpenWrt bootstrap; see [usage](docs/ssh-authorized-key.md).
 - `playbooks/load_model.yml`: reusable model loading playbook.
 - `playbooks/validate_model.yml`: reusable model validation playbook.
 - `playbooks/normalize_model.yml`: reusable model normalization playbook.
