@@ -16,4 +16,5 @@ tags:
   - openwrt
   - validation
   - networking
-dependencies: {}
+dependencies:
+  ansible.windows: ">=3.9.2"
