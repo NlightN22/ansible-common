@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from copy import deepcopy
 import importlib.util
 from pathlib import Path
 import unittest
@@ -55,20 +56,31 @@ class XP2PModelTests(unittest.TestCase):
                     "source": {
                         "id": "relay-a",
                         "endpoint_name": "relay-a-example-test",
+                        "outbound_tag": "proxy-relay-a-example-test",
+                        "hub": {"host": "relay-a.example.test", "management_address": "198.18.0.5/32"},
+                        "tunnel": {
+                            "mode": "tun",
+                            "routing_mode": "split",
+                            "client": {"interface": "xp2pc", "address": "198.18.0.1/30", "policy_priority": 99},
+                            "server": {"interface": "xp2ps", "address": "198.18.0.5/30"},
+                        },
                         "wireguard_transport_site_ids": ["site-a", "site-b"],
                     },
                     "peers": {
                         "edge-a": {
                             "host": "edge-a",
                             "user": "edge-a",
+                            "management_address": "10.0.1.1/32",
                         },
                         "edge-b": {
                             "host": "edge-b",
                             "user": "edge-b",
+                            "management_address": "10.0.2.1/32",
                         },
                         "directory-a": {
                             "host": "directory-a",
                             "user": "directory-a",
+                            "management_address": "10.0.3.1/32",
                         },
                     },
                 },
@@ -102,13 +114,13 @@ class XP2PModelTests(unittest.TestCase):
 
         self.assertEqual(
             redirect_cidrs(view),
-            {"203.0.113.150/32", "198.51.100.189/32"},
+            {"203.0.113.150/32", "198.51.100.189/32", "198.18.0.5/32"},
         )
 
     def test_wireguard_hub_does_not_route_own_public_endpoint_through_xp2p(self) -> None:
         view = self.module.architecture_xp2p_view(self.model, "relay-a", "edge-a")
 
-        self.assertEqual(redirect_cidrs(view), {"198.51.100.189/32"})
+        self.assertEqual(redirect_cidrs(view), {"198.51.100.189/32", "198.18.0.5/32"})
 
     def test_transport_id_is_resolved_for_wireguard_endpoint_redirects(self) -> None:
         model = {
@@ -137,7 +149,7 @@ class XP2PModelTests(unittest.TestCase):
 
         view = self.module.architecture_xp2p_view(model, "relay-a", "edge-b")
 
-        self.assertEqual(redirect_cidrs(view), {"203.0.113.150/32"})
+        self.assertEqual(redirect_cidrs(view), {"203.0.113.150/32", "198.18.0.5/32"})
 
     def test_server_reverse_redirect_points_wireguard_endpoint_to_hub_client(self) -> None:
         view = self.module.architecture_xp2p_view(self.model, "relay-a", "relay-a.example.test")
@@ -151,6 +163,18 @@ class XP2PModelTests(unittest.TestCase):
                 "tag": "edge-arelay-a-example-test.rev",
             },
         )
+
+    def test_split_tunnel_derives_management_routes(self) -> None:
+        client = self.module.architecture_xp2p_view(self.model, "relay-a", "edge-b")
+        hub = self.module.architecture_xp2p_view(self.model, "relay-a", "relay-a.example.test")
+        self.assertIn("198.18.0.5/32", redirect_cidrs(client))
+        self.assertEqual(server_redirects_by_cidr(hub)["10.0.2.1/32"]["tag"], "edge-brelay-a-example-test.rev")
+
+    def test_tunnel_contract_is_mandatory(self) -> None:
+        model = deepcopy(self.model)
+        del model["networks"]["relay-a"]["source"]["tunnel"]
+        with self.assertRaisesRegex(Exception, "must define tunnel"):
+            self.module.architecture_xp2p_view(model, "relay-a", "edge-b")
 
     def test_client_endpoint_intents_include_xp2p_and_three_x_ui_sources(self) -> None:
         architecture_model = {
@@ -211,6 +235,15 @@ class XP2PModelTests(unittest.TestCase):
                     "endpoint_port": 443,
                     "server_name": "rt.example.test",
                     "outbound_tag": "proxy-rt-example-test",
+                    "source": {
+                        "hub": {"host": "hub.example.test", "management_address": "198.18.0.5/32"},
+                        "tunnel": {
+                            "mode": "tun",
+                            "routing_mode": "split",
+                            "client": {"interface": "xp2pc", "address": "198.18.0.1/30"},
+                            "server": {"interface": "xp2ps", "address": "198.18.0.5/30"},
+                        },
+                    },
                     "server": {"profile": "vless-xhttp-tls"},
                     "client": {
                         "mode": "proxy",
@@ -226,6 +259,7 @@ class XP2PModelTests(unittest.TestCase):
                             "host": "router-a",
                             "user": "router-a",
                             "password": "00000000-0000-4000-8000-000000000001",
+                            "management_address": "10.11.11.1/32",
                         }
                     },
                 }

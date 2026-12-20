@@ -9,6 +9,10 @@
       - resolved_xp2p_network.server_config.xhttp.path | default('') | length > 0
       - resolved_xp2p_network.server_config.xhttp.mode | default('') | length > 0
       - resolved_xp2p_network.endpoint_name | default('') | length > 0
+      - resolved_xp2p_network.tunnel.mode in ['tun', 'proxy']
+      - resolved_xp2p_network.tunnel.routing_mode in ['split', 'full']
+      - resolved_xp2p_network.tunnel.server.interface | length > 0
+      - resolved_xp2p_network.tunnel.server.address | length > 0
 
 - name: Check XP2P server Desired configuration
   ansible.builtin.stat:
@@ -44,6 +48,28 @@
   register: xp2p_server_xhttp_settings
   changed_when: "'changed=true' in xp2p_server_xhttp_settings.stdout"
 
+- name: Reconcile XP2P server TUN identity
+  ansible.builtin.script: >-
+    reconcile_xp2p_server_tun.py
+    --config {{ xp2p_server_config_path | quote }}
+    --name {{ resolved_xp2p_network.tunnel.server.interface | quote }}
+    --address {{ resolved_xp2p_network.tunnel.server.address | quote }}
+  register: xp2p_server_tun_settings
+  changed_when: "'changed=true' in xp2p_server_tun_settings.stdout"
+
+- name: Read XP2P server mode
+  ansible.builtin.command: xp2p server mode --json
+  register: xp2p_server_mode_before
+  changed_when: false
+
+- name: Apply modeled XP2P server mode
+  ansible.builtin.command: "xp2p server mode {{ resolved_xp2p_network.tunnel.mode }}"
+  register: xp2p_server_mode_apply
+  when: >-
+    ('"mode":"' ~ resolved_xp2p_network.tunnel.mode ~ '"')
+    not in (xp2p_server_mode_before.stdout | regex_replace('\\s+', ''))
+  changed_when: true
+
 - name: Read XP2P server service status
   ansible.builtin.command: xp2p server service status
   register: xp2p_server_service_before
@@ -57,6 +83,10 @@
   when: >-
     xp2p_server_install is changed
     or xp2p_server_xhttp_settings is changed
+    or (
+      xp2p_server_tun_settings is changed
+      and xp2p_server_mode_apply is skipped
+    )
     or xp2p_server_service_before.rc != 0
   changed_when: true
 

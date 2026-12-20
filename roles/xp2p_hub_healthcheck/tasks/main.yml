@@ -27,6 +27,27 @@
   register: xp2p_hub_state
   changed_when: false
 
+- name: Collect xp2p server mode
+  ansible.builtin.raw: xp2p server mode --json
+  register: xp2p_hub_mode_state
+  changed_when: false
+
+- name: Validate modeled XP2P server TUN interface and reverse routes
+  ansible.builtin.raw: |
+    set -eu
+    interface='{{ xp2p_hub_network.tunnel.server.interface }}'
+    address='{{ xp2p_hub_network.tunnel.server.address }}'
+    ip -o address show dev "$interface" | grep -F " $address "
+    {% for redirect in xp2p_hub_network.managed_server_redirects | default([]) %}
+    destination='{{ redirect.cidr.split('/')[0] }}'
+    ip route show table main '{{ redirect.cidr }}' | grep -F "dev $interface"
+    ip route get "$destination" | grep -F "dev $interface"
+    {% endfor %}
+    echo xp2p_tun_health=ok
+  register: xp2p_hub_tun_health
+  changed_when: false
+  when: xp2p_hub_network.tunnel.mode == 'tun'
+
 - name: Collect xp2p server users
   ansible.builtin.raw: xp2p server user list
   register: xp2p_hub_users
@@ -76,6 +97,12 @@
   ansible.builtin.assert:
     that:
       - xp2p_hub_service_status.stdout is search('(?i)(running|active)')
+      - >-
+        xp2p_hub_network.tunnel.mode != 'tun'
+        or (
+          '"mode":"tun"' in (xp2p_hub_mode_state.stdout | regex_replace('\\s+', ''))
+          and 'xp2p_tun_health=ok' in xp2p_hub_tun_health.stdout
+        )
     fail_msg: "xp2p server service is not running on {{ inventory_hostname }}."
 
 - name: Validate managed xp2p server redirects are present

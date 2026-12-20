@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from ipaddress import ip_interface
 import re
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -111,6 +112,33 @@ def _server_host(source: dict[str, Any], hub: Any) -> Any:
 
 def _endpoint_tag(host: Any) -> str:
     return f"proxy-{_slug(host)}"
+
+
+def _host_cidr(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value:
+        raise AnsibleFilterError(f"{field} is required")
+    try:
+        interface = ip_interface(value)
+    except ValueError as error:
+        raise AnsibleFilterError(f"{field} must be an IP interface CIDR: {error}") from error
+    return f"{interface.ip}/{interface.max_prefixlen}"
+
+
+def _tunnel_contract(network: dict[str, Any]) -> dict[str, Any]:
+    source = network.get("source", {}) if isinstance(network.get("source"), dict) else {}
+    tunnel = source.get("tunnel", network.get("tunnel"))
+    if not isinstance(tunnel, dict):
+        raise AnsibleFilterError("XP2P tunnel model must define tunnel as a mapping")
+    if tunnel.get("mode") not in {"tun", "proxy"}:
+        raise AnsibleFilterError("XP2P tunnel.mode must be 'tun' or 'proxy'")
+    if tunnel.get("routing_mode") not in {"split", "full"}:
+        raise AnsibleFilterError("XP2P tunnel.routing_mode must be 'split' or 'full'")
+    for role in ("client", "server"):
+        settings = tunnel.get(role)
+        if not isinstance(settings, dict) or not settings.get("interface"):
+            raise AnsibleFilterError(f"XP2P tunnel.{role}.interface is required")
+        _host_cidr(settings.get("address"), f"XP2P tunnel.{role}.address")
+    return deepcopy(tunnel)
 
 
 def _first_member_for_host(members: Any, node_id: str) -> dict[str, Any] | None:
@@ -488,6 +516,7 @@ def architecture_xp2p_view(
     source = view.get("source", {})
     if not isinstance(source, dict):
         source = {}
+    tunnel = _tunnel_contract(view)
     peers = _network_peers(view)
     node_data = model.get("nodes", {})
     if not isinstance(node_data, dict):
@@ -522,6 +551,24 @@ def architecture_xp2p_view(
     managed_redirects.extend(derived_redirects)
     managed_server_redirects.extend(derived_server_redirects)
 
+    source_hub = source.get("hub", {}) if isinstance(source.get("hub"), dict) else {}
+    hub_management_cidr = _host_cidr(source_hub.get("management_address"), "XP2P hub.management_address")
+    if node_id and not _is_hub(view, node_id):
+        managed_redirects.append({
+            "cidr": hub_management_cidr,
+            "no_routes": False,
+            "outbound_tag": view.get("outbound_tag") or source.get("outbound_tag"),
+        })
+    endpoint_name = source.get("endpoint_name") or view.get("endpoint_name")
+    for peer_id, peer in peers.items():
+        management_cidr = _host_cidr(peer.get("management_address"), f"XP2P client {peer_id}.management_address")
+        user = peer.get("user") or peer_id
+        managed_server_redirects.append({
+            "cidr": management_cidr,
+            "host": endpoint_name,
+            "tag": f"{_slug(user)}{_slug(endpoint_name)}.rev",
+        })
+
     view["hub_member"] = hub_member
     view["server_member"] = server_member
     view["server"] = server_host
@@ -531,6 +578,8 @@ def architecture_xp2p_view(
     view["members"] = _deep_merge({str(hub): hub_member}, peers)
     view["managed_redirects"] = managed_redirects
     view["managed_server_redirects"] = managed_server_redirects
+    view["tunnel"] = tunnel
+    view["hub_management_cidr"] = hub_management_cidr
     view["hub_host"] = source.get("hub_host", hub)
     for field in (
         "endpoint_name",

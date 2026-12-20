@@ -56,6 +56,30 @@
   changed_when: false
   when: xp2p_member_platform != 'windows'
 
+- name: Collect xp2p client mode on POSIX clients
+  ansible.builtin.raw: xp2p client mode --json
+  register: xp2p_client_mode_state
+  changed_when: false
+  when: xp2p_member_platform != 'windows'
+
+- name: Validate modeled XP2P client TUN interface and routes
+  ansible.builtin.raw: |
+    set -eu
+    interface='{{ xp2p_client_network.tunnel.client.interface }}'
+    address='{{ xp2p_client_network.tunnel.client.address }}'
+    ip -o address show dev "$interface" | grep -F " $address "
+    {% for redirect in xp2p_client_expected_redirects if not (redirect.no_routes | default(false) | bool) %}
+    destination='{{ redirect.cidr.split('/')[0] }}'
+    ip route show table main '{{ redirect.cidr }}' | grep -F "dev $interface"
+    ip route get "$destination" | grep -F "dev $interface"
+    {% endfor %}
+    echo xp2p_tun_health=ok
+  register: xp2p_client_tun_health
+  changed_when: false
+  when:
+    - xp2p_member_platform != 'windows'
+    - xp2p_client_network.tunnel.mode == 'tun'
+
 - name: Collect xp2p client state on Windows
   ansible.windows.win_shell: |
     $ErrorActionPreference = 'Continue'
@@ -178,4 +202,13 @@
             else xp2p_client_redirects_state.stdout
           )
         ) | list | length == xp2p_client_expected_redirects | length
+      - >-
+        xp2p_member_platform == 'windows'
+        or xp2p_client_network.tunnel.mode != 'tun'
+        or (
+          '"mode":"tun"' in (xp2p_client_mode_state.stdout | regex_replace('\\s+', ''))
+          and ('"tun_mode":"' ~ xp2p_client_network.tunnel.routing_mode ~ '"') in
+            (xp2p_client_mode_state.stdout | regex_replace('\\s+', ''))
+          and 'xp2p_tun_health=ok' in xp2p_client_tun_health.stdout
+        )
     fail_msg: "XP2P client healthcheck failed on {{ inventory_hostname }}."

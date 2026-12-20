@@ -10,6 +10,18 @@
     xp2p_redirect_outbound_tag: "{{ resolved_xp2p_network.outbound_tag }}"
   when: xp2p_member_platform != 'windows'
 
+- name: Validate modeled XP2P client tunnel
+  ansible.builtin.assert:
+    that:
+      - xp2p_client_network.tunnel.mode in ['tun', 'proxy']
+      - xp2p_client_network.tunnel.routing_mode in ['split', 'full']
+      - xp2p_client_network.tunnel.client.interface | length > 0
+      - xp2p_client_network.tunnel.client.address | length > 0
+      - >-
+        xp2p_member_platform != 'openwrt'
+        or xp2p_client_network.tunnel.client.policy_priority | default(0) | int > 0
+  when: xp2p_member_platform != 'windows'
+
 - name: Check xp2p command
   ansible.builtin.raw: "command -v xp2p"
   register: xp2p_client_command_check
@@ -119,6 +131,91 @@
     - xp2p_managed_redirects_enabled | bool
     - xp2p_member_platform != 'windows'
     - xp2p_client_redirects_update is changed
+
+- name: Persist narrow OpenWrt XP2P management policy rule
+  ansible.builtin.raw: |
+    set -eu
+    section='xp2p_{{ network_id }}_management'
+    changed=false
+    ensure() {
+      key="$1" value="$2"
+      current="$(uci -q get "network.${section}.${key}" 2>/dev/null || true)"
+      if [ "$current" != "$value" ]; then
+        uci set "network.${section}.${key}=${value}"
+        changed=true
+      fi
+    }
+    if [ "$(uci -q get "network.${section}" 2>/dev/null || true)" != rule ]; then
+      uci -q delete "network.${section}" 2>/dev/null || true
+      uci set "network.${section}=rule"
+      changed=true
+    fi
+    ensure dest '{{ xp2p_client_network.hub_management_cidr }}'
+    ensure lookup main
+    ensure priority '{{ xp2p_client_network.tunnel.client.policy_priority }}'
+    ensure xp2p_managed 1
+    if $changed; then uci commit network; fi
+    echo "changed=$changed"
+  register: xp2p_client_policy_rule
+  changed_when: "'changed=true' in xp2p_client_policy_rule.stdout"
+  when:
+    - xp2p_member_platform == 'openwrt'
+    - xp2p_client_network.tunnel.mode == 'tun'
+    - xp2p_client_network.tunnel.routing_mode == 'split'
+
+- name: Reconcile XP2P client TUN identity
+  ansible.builtin.raw: |
+    set -eu
+    config='{{ xp2p_client_config_path }}'
+    before="$(md5sum "$config" | awk '{print $1}')"
+    temporary="${config}.ansible.$$"
+    awk -v desired_name='{{ xp2p_client_network.tunnel.client.interface }}' -v desired_addr='{{ xp2p_client_network.tunnel.client.address }}' '
+      BEGIN { in_client=0; names=0; addrs=0 }
+      /^\[client\]$/ { in_client=1; print; next }
+      in_client && /^\[/ { in_client=0 }
+      in_client && /^[[:space:]]*tun_name[[:space:]]*=/ { print "  tun_name = \"" desired_name "\""; names++; next }
+      in_client && /^[[:space:]]*tun_addr[[:space:]]*=/ { print "  tun_addr = \"" desired_addr "\""; addrs++; next }
+      { print }
+      END { if (names != 1 || addrs != 1) exit 42 }
+    ' "$config" > "$temporary"
+    if cmp -s "$config" "$temporary"; then
+      rm -f "$temporary"
+      echo changed=false
+    else
+      cat "$temporary" > "$config"
+      rm -f "$temporary"
+      test "$before" != "$(md5sum "$config" | awk '{print $1}')"
+      echo changed=true
+    fi
+  register: xp2p_client_tun_settings
+  changed_when: "'changed=true' in xp2p_client_tun_settings.stdout"
+  when: xp2p_member_platform != 'windows'
+
+- name: Read XP2P client mode
+  ansible.builtin.raw: xp2p client mode --json
+  register: xp2p_client_mode_before
+  changed_when: false
+  when: xp2p_member_platform != 'windows'
+
+- name: Apply modeled XP2P client mode
+  ansible.builtin.raw: >-
+    xp2p client mode
+    {{ xp2p_client_network.tunnel.mode }}
+    {% if xp2p_client_network.tunnel.mode == 'tun' %}{{ xp2p_client_network.tunnel.routing_mode }}{% endif %}
+    --quiet
+    {% if xp2p_client_network.tunnel.mode == 'tun' %}--tag {{ xp2p_client_network.outbound_tag | quote }}{% endif %}
+  register: xp2p_client_mode_apply
+  changed_when: true
+  when:
+    - xp2p_member_platform != 'windows'
+    - >-
+      xp2p_client_tun_settings is changed
+      or xp2p_client_policy_rule is changed
+      or ('"mode":"' ~ xp2p_client_network.tunnel.mode ~ '"') not in (xp2p_client_mode_before.stdout | regex_replace('\\s+', ''))
+      or (
+        xp2p_client_network.tunnel.mode == 'tun'
+        and ('"tun_mode":"' ~ xp2p_client_network.tunnel.routing_mode ~ '"') not in (xp2p_client_mode_before.stdout | regex_replace('\\s+', ''))
+      )
 
 - name: Run XP2P client healthcheck
   ansible.builtin.include_role:
