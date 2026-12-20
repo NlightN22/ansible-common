@@ -35,21 +35,14 @@
   when: not xp2p_server_desired.stat.exists
 
 - name: Reconcile XP2P server XHTTP Desired settings
-  community.general.ini_file:
-    path: "{{ xp2p_server_config_path }}"
-    section: server.xhttp
-    option: "{{ item.key }}"
-    value: "{{ item.value | string | to_json }}"
-    no_extra_spaces: true
-    mode: "0600"
-  loop:
-    - key: path
-      value: "{{ resolved_xp2p_network.server_config.xhttp.path }}"
-    - key: host
-      value: "{{ resolved_xp2p_network.server_config.xhttp.host | default(resolved_xp2p_network.endpoint_name) }}"
-    - key: mode
-      value: "{{ resolved_xp2p_network.server_config.xhttp.mode }}"
+  ansible.builtin.script: >-
+    reconcile_xp2p_server_xhttp.py
+    --config {{ xp2p_server_config_path | quote }}
+    --path {{ resolved_xp2p_network.server_config.xhttp.path | quote }}
+    --host {{ resolved_xp2p_network.server_config.xhttp.host | default(resolved_xp2p_network.endpoint_name) | quote }}
+    --mode {{ resolved_xp2p_network.server_config.xhttp.mode | quote }}
   register: xp2p_server_xhttp_settings
+  changed_when: "'changed=true' in xp2p_server_xhttp_settings.stdout"
 
 - name: Read XP2P server service status
   ansible.builtin.command: xp2p server service status

@@ -85,6 +85,10 @@
       ansible.builtin.meta: end_host
       when: resolved_xp2p_network.current_member | default(None) is none
 
+    - name: Skip non-client hosts in the XP2P client phase
+      ansible.builtin.meta: end_host
+      when: resolved_xp2p_network.current_member.role | default('') != 'client'
+
   roles:
     - role: ansible_common.core.xp2p_apply
 
