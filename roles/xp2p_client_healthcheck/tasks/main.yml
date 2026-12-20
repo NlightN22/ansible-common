@@ -67,10 +67,26 @@
     set -eu
     interface='{{ xp2p_client_network.tunnel.client.interface }}'
     address='{{ xp2p_client_network.tunnel.client.address }}'
-    ip -o address show dev "$interface" | grep -F " $address "
+    attempt=0
+    until ip -o address show dev "$interface" 2>/dev/null | grep -Fq " $address "; do
+      attempt=$((attempt + 1))
+      if [ "$attempt" -ge 20 ]; then
+        echo "XP2P TUN interface did not become ready: interface=$interface address=$address"
+        exit 31
+      fi
+      sleep 1
+    done
     {% for redirect in xp2p_client_expected_redirects if not (redirect.no_routes | default(false) | bool) %}
     destination='{{ redirect.cidr.split('/')[0] }}'
-    ip route show table main '{{ redirect.cidr }}' | grep -F "dev $interface"
+    attempt=0
+    until ip route show table main '{{ redirect.cidr }}' | grep -Fq "dev $interface"; do
+      attempt=$((attempt + 1))
+      if [ "$attempt" -ge 20 ]; then
+        echo "XP2P split route did not become ready: cidr={{ redirect.cidr }} interface=$interface"
+        exit 32
+      fi
+      sleep 1
+    done
     ip route get "$destination" | grep -F "dev $interface"
     {% endfor %}
     echo xp2p_tun_health=ok
