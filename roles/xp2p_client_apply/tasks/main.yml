@@ -42,21 +42,8 @@
   check_mode: false
   when: xp2p_member_platform != 'windows'
 
-- name: Ensure xp2p client init script exists
-  ansible.builtin.raw: test -x /etc/init.d/xp2p-client
-  changed_when: false
-  when: xp2p_member_platform != 'windows'
-
-- name: Ensure xp2p client service starts on boot
-  ansible.builtin.raw: |
-    changed=false
-    if ! /etc/init.d/xp2p-client enabled >/dev/null 2>&1; then
-      /etc/init.d/xp2p-client enable
-      changed=true
-    fi
-    echo "changed=$changed"
-  register: xp2p_client_service_enable
-  changed_when: "'changed=true' in xp2p_client_service_enable.stdout"
+- name: Reconcile XP2P client service baseline
+  ansible.builtin.include_tasks: service.yml
   when: xp2p_member_platform != 'windows'
 
 - name: Build model-owned XP2P client endpoint intents
@@ -76,74 +63,8 @@
     xp2p_client_endpoints_operation: apply
   when: xp2p_member_platform != 'windows'
 
-- name: Validate managed xp2p client redirects
-  ansible.builtin.assert:
-    that:
-      - xp2p_client_redirects | length > 0
-      - xp2p_redirect_outbound_tag | length > 0
-    fail_msg: "Managed XP2P client redirects are enabled but redirect model is empty."
-  when:
-    - xp2p_managed_redirects_enabled | bool
-    - xp2p_member_platform != 'windows'
-
-- name: Manage xp2p client redirect list
-  ansible.builtin.raw: |
-    set -eu
-    config_path='{{ xp2p_client_config_path }}'
-    redirects_line='  redirects = [{% for redirect in xp2p_client_redirects %}{{ "" if loop.first else ", " }}{ cidr = "{{ redirect.cidr }}", domain = "{{ redirect.domain | default("") }}", no_routes = {{ redirect.no_routes | default(false) | bool | lower }}, outbound_tag = "{{ redirect.outbound_tag | default(xp2p_redirect_outbound_tag) }}" }{% endfor %}]'
-
-    test -f "$config_path"
-    before="$(md5sum "$config_path" | awk '{print $1}')"
-    tmp_path="${config_path}.ansible.$$"
-
-    awk -v redirects_line="$redirects_line" '
-      BEGIN { replaced = 0 }
-      /^[[:space:]]*redirects[[:space:]]*=/ {
-        if (replaced == 0) {
-          print redirects_line
-          replaced = 1
-        }
-        next
-      }
-      /^[[:space:]]*endpoints[[:space:]]*=/ {
-        print
-        if (replaced == 0) {
-          print redirects_line
-          replaced = 1
-        }
-        next
-      }
-      { print }
-    ' "$config_path" > "$tmp_path"
-
-    if cmp -s "$config_path" "$tmp_path"; then
-      rm -f "$tmp_path"
-      echo changed=false
-      exit 0
-    fi
-
-    cat "$tmp_path" > "$config_path"
-    rm -f "$tmp_path"
-    after="$(md5sum "$config_path" | awk '{print $1}')"
-
-    if [ "$before" != "$after" ]; then
-      echo changed=true
-    else
-      echo changed=false
-    fi
-  register: xp2p_client_redirects_update
-  changed_when: "'changed=true' in xp2p_client_redirects_update.stdout"
-  when:
-    - xp2p_managed_redirects_enabled | bool
-    - xp2p_member_platform != 'windows'
-
-- name: Wait for xp2p config watcher to settle
-  ansible.builtin.pause:
-    seconds: "{{ xp2p_redirect_settle_seconds }}"
-  when:
-    - xp2p_managed_redirects_enabled | bool
-    - xp2p_member_platform != 'windows'
-    - xp2p_client_redirects_update is changed
+- name: Reconcile XP2P client redirects
+  ansible.builtin.include_tasks: redirects.yml
 
 - name: Persist narrow OpenWrt XP2P management policy rule
   ansible.builtin.raw: |

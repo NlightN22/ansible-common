@@ -1,0 +1,71 @@
+---
+- name: Validate selected panel endpoint lookup inputs
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_client_endpoint_panel_url | default('') | length > 0
+      - three_x_ui_client_endpoint_star is mapping
+      - three_x_ui_client_endpoint_intent is mapping
+      - three_x_ui_client_endpoint_node_id | length > 0
+    fail_msg: "Supply the panel URL, star model, normalized endpoint intent, and client node id."
+
+- name: Resolve a client credential through the panel API
+  no_log: true
+  block:
+    - name: Validate panel API authentication inputs
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_client_endpoint_username | default('') | length > 0
+          - three_x_ui_client_endpoint_password | default('') | length > 0
+
+    - name: Login to the selected panel
+      ansible.builtin.uri:
+        url: "{{ three_x_ui_client_endpoint_panel_url | regex_replace('/$', '') }}/login"
+        method: POST
+        body_format: form-urlencoded
+        body:
+          username: "{{ three_x_ui_client_endpoint_username }}"
+          password: "{{ three_x_ui_client_endpoint_password }}"
+        validate_certs: "{{ three_x_ui_client_endpoint_validate_certs | default(true) | bool }}"
+        use_proxy: false
+        return_content: true
+        timeout: "{{ three_x_ui_client_endpoint_timeout | default(10) }}"
+      register: three_x_ui_client_endpoint_login
+      changed_when: false
+      check_mode: false
+      delegate_to: localhost
+
+    - name: Validate panel authentication result
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_client_endpoint_login.json.success | default(false) | bool
+          - three_x_ui_client_endpoint_login.cookies_string | default('') | length > 0
+
+    - name: Read panel inbound clients
+      ansible.builtin.uri:
+        url: "{{ three_x_ui_client_endpoint_panel_url | regex_replace('/$', '') }}/panel/api/inbounds/list"
+        method: GET
+        headers:
+          Cookie: "{{ three_x_ui_client_endpoint_login.cookies_string }}"
+        validate_certs: "{{ three_x_ui_client_endpoint_validate_certs | default(true) | bool }}"
+        use_proxy: false
+        return_content: true
+        timeout: "{{ three_x_ui_client_endpoint_timeout | default(10) }}"
+      register: three_x_ui_client_endpoint_inbounds
+      changed_when: false
+      check_mode: false
+      delegate_to: localhost
+
+    - name: Validate panel inbound response
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_client_endpoint_inbounds.json.success | default(false) | bool
+          - three_x_ui_client_endpoint_inbounds.json.obj is sequence
+
+    - name: Publish the selected normalized XP2P endpoint
+      ansible.builtin.set_fact:
+        three_x_ui_resolved_client_endpoint: >-
+          {{ three_x_ui_client_endpoint_intent | ansible_common.core.three_x_ui_client_endpoint(
+            three_x_ui_client_endpoint_star,
+            three_x_ui_client_endpoint_inbounds.json.obj,
+            three_x_ui_client_endpoint_node_id,
+            three_x_ui_client_endpoint_replace | default(false) | bool) }}

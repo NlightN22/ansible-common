@@ -1,0 +1,27 @@
+---
+- name: Reconcile OpenWrt XP2P service baseline
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_common
+    tasks_from: service
+  vars:
+    openwrt_service_name: xp2p-client
+    openwrt_service_definition_path: "{{ xp2p_client_procd_service_path }}"
+    openwrt_service_nofile_limit: "{{ xp2p_client_nofile_limit }}"
+  when: xp2p_member_platform == 'openwrt'
+
+- name: Check POSIX XP2P client init script
+  ansible.builtin.raw: test -x /etc/init.d/xp2p-client
+  changed_when: false
+  when: xp2p_member_platform not in ['openwrt', 'windows']
+
+- name: Ensure POSIX XP2P client service starts on boot
+  ansible.builtin.raw: |
+    changed=false
+    if ! /etc/init.d/xp2p-client enabled >/dev/null 2>&1; then
+      /etc/init.d/xp2p-client enable
+      changed=true
+    fi
+    echo "changed=$changed"
+  register: xp2p_client_service_enable
+  changed_when: "'changed=true' in xp2p_client_service_enable.stdout"
+  when: xp2p_member_platform not in ['openwrt', 'windows']

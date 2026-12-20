@@ -1,2 +1,5 @@
 ---
 xp2p_package_release_base_url: https://github.com/NlightN22/xray-p2p/releases/download
+xp2p_package_install_method: model
+xp2p_package_bootstrap_url: https://nlightn22.github.io/xray-p2p/install-xp2p.sh
+xp2p_package_force_install: false

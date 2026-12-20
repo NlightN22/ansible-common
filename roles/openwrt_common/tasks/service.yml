@@ -1,0 +1,61 @@
+---
+- name: Validate selected OpenWrt service
+  ansible.builtin.assert:
+    that:
+      - openwrt_service_name is match('^[A-Za-z0-9][A-Za-z0-9_.-]*$')
+      - openwrt_service_nofile_limit | int == 0 or 1024 <= openwrt_service_nofile_limit | int <= 65536
+    fail_msg: "Select a service name and a nofile limit of zero or 1024..65536."
+
+- name: Check OpenWrt service init script
+  ansible.builtin.raw: "test -x /etc/init.d/{{ openwrt_service_name }}"
+  changed_when: false
+  check_mode: false
+
+- name: Reconcile OpenWrt service file descriptor limit
+  ansible.builtin.raw: |
+    set -eu
+    init_path={{ openwrt_service_definition_path | quote }}
+    limit={{ openwrt_service_nofile_limit | int }}
+    temporary="$(mktemp)"
+    trap 'rm -f "$temporary"' EXIT
+    awk -v limit="$limit" '
+      /^[[:space:]]*procd_set_param[[:space:]]+limits[[:space:]]+nofile=/ {
+        if ($0 !~ /^[[:space:]]*procd_set_param[[:space:]]+limits[[:space:]]+nofile="[0-9]+ [0-9]+"[[:space:]]*$/) exit 42
+        next
+      }
+      /^[[:space:]]*procd_set_param[[:space:]]+command([[:space:]]|$)/ {
+        print
+        print "\tprocd_set_param limits nofile=\"" limit " " limit "\""
+        inserted = 1
+        next
+      }
+      { print }
+      END { if (!inserted) exit 2 }
+    ' "$init_path" > "$temporary"
+    sh -n "$temporary"
+    if cmp -s "$init_path" "$temporary"; then
+      echo changed=false
+      exit 0
+    fi
+    cat "$temporary" > "$init_path"
+    echo changed=true
+  register: openwrt_service_nofile_update
+  changed_when: "'changed=true' in openwrt_service_nofile_update.stdout"
+  when: openwrt_service_nofile_limit | int > 0
+
+- name: Enable OpenWrt service at boot
+  ansible.builtin.raw: |
+    set -eu
+    if /etc/init.d/{{ openwrt_service_name }} enabled >/dev/null 2>&1; then
+      echo changed=false
+    else
+      /etc/init.d/{{ openwrt_service_name }} enable
+      echo changed=true
+    fi
+  register: openwrt_service_enable
+  changed_when: "'changed=true' in openwrt_service_enable.stdout"
+
+- name: Restart OpenWrt service after a descriptor-limit change
+  ansible.builtin.raw: "/etc/init.d/{{ openwrt_service_name }} restart"
+  when: openwrt_service_nofile_update is changed
+  changed_when: true

@@ -1,17 +1,29 @@
 ---
-- name: Validate XP2P package model
+- name: Validate XP2P package installation method
   ansible.builtin.assert:
     that:
-      - resolved_xp2p_network.package is mapping
-      - resolved_xp2p_network.package.version | default('') | length > 0
-      - resolved_xp2p_network.package.release | default('') | length > 0
-      - xp2p_member_platform in ['linux', 'openwrt']
-    fail_msg: "XP2P package metadata or member platform is unsupported."
+      - xp2p_package_install_method in ['model', 'bootstrap']
 
-- name: Install XP2P package on Linux
-  ansible.builtin.include_tasks: linux.yml
-  when: xp2p_member_platform == 'linux'
+- name: Run the compatibility OpenWrt bootstrap workflow
+  ansible.builtin.include_tasks: bootstrap.yml
+  when: xp2p_package_install_method == 'bootstrap'
 
-- name: Install XP2P package on OpenWrt
-  ansible.builtin.include_tasks: openwrt.yml
-  when: xp2p_member_platform == 'openwrt'
+- name: Install model-pinned XP2P packages
+  when: xp2p_package_install_method == 'model'
+  block:
+    - name: Validate XP2P package model
+      ansible.builtin.assert:
+        that:
+          - resolved_xp2p_network.package is mapping
+          - resolved_xp2p_network.package.version | default('') | length > 0
+          - resolved_xp2p_network.package.release | default('') | length > 0
+          - xp2p_member_platform in ['linux', 'openwrt']
+        fail_msg: "XP2P package metadata or member platform is unsupported."
+
+    - name: Install XP2P package on Linux
+      ansible.builtin.include_tasks: linux.yml
+      when: xp2p_member_platform == 'linux'
+
+    - name: Install XP2P package on OpenWrt
+      ansible.builtin.include_tasks: openwrt.yml
+      when: xp2p_member_platform == 'openwrt'
