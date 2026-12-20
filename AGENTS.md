@@ -8,5 +8,10 @@ shared operational skills. Store generally reusable skills under
 should discover these skills before their own local skills and must not copy
 them locally.
 
+The repository-scoped `.agents/skills` symlink exposes `.codex/skills` to Codex
+for every user. Consuming repositories can link this directory into their own
+`.agents/skills` tree and keep local additions alongside it. Links must target
+the source checkout, never a generated or vendored collection copy.
+
 Keep concrete inventory, real hostnames and addresses, and encrypted
 environment secrets in the consuming private infrastructure repository.
