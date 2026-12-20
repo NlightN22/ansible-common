@@ -17,6 +17,24 @@
   no_log: true
   when: xp2p_declared_server_users | length > 0
 
+- name: Check declared XP2P server user credentials
+  ansible.builtin.raw: >-
+    python3 -c
+    'import sys,tomllib;
+    data=tomllib.load(open("/etc/xp2p/xp2p-server.toml","rb"));
+    users=data.get("server",{}).get("users",[]);
+    sys.exit(0 if any(str(u.get("user_label","")) == sys.argv[1] and str(u.get("active_credential","")) == sys.argv[2] for u in users) else 3)'
+    {{ item.user | quote }} {{ item.password | quote }}
+  loop: "{{ xp2p_declared_server_users }}"
+  loop_control:
+    label: "{{ item.user }}"
+    index_var: xp2p_server_user_index
+  register: xp2p_server_user_credential_checks
+  changed_when: false
+  failed_when: xp2p_server_user_credential_checks.rc not in [0, 3]
+  no_log: true
+  when: xp2p_declared_server_users | length > 0
+
 - name: Reconcile declared XP2P server users
   ansible.builtin.raw: >-
     {% if item.user in xp2p_server_users_before.stdout %}
@@ -27,10 +45,13 @@
   loop: "{{ xp2p_declared_server_users }}"
   loop_control:
     label: "{{ item.user }}"
+    index_var: xp2p_server_user_index
   register: xp2p_server_users_apply
   changed_when: true
   no_log: true
-  when: xp2p_declared_server_users | length > 0
+  when:
+    - xp2p_declared_server_users | length > 0
+    - xp2p_server_user_credential_checks.results[xp2p_server_user_index].rc == 3
 
 - name: Verify declared XP2P server users
   ansible.builtin.raw: xp2p server user list

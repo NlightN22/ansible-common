@@ -12,6 +12,22 @@
       - xp2p_server_redirect_network.managed_server_redirects | selectattr('host', 'defined') | list | length == xp2p_server_redirect_network.managed_server_redirects | length
     fail_msg: "Managed XP2P server redirect model is empty or incomplete."
 
+- name: Read current xp2p server redirects
+  ansible.builtin.raw: xp2p server redirect list
+  register: xp2p_server_redirects_before
+  changed_when: false
+
+- name: Select XP2P server redirect changes
+  ansible.builtin.set_fact:
+    xp2p_server_redirect_additions: >-
+      {{ xp2p_server_redirect_network.managed_server_redirects
+         | rejectattr('cidr', 'in', xp2p_server_redirects_before.stdout)
+         | list }}
+    xp2p_server_redirect_removals: >-
+      {{ xp2p_server_redirect_network.retired_server_redirects | default([])
+         | selectattr('cidr', 'in', xp2p_server_redirects_before.stdout)
+         | list }}
+
 - name: Export xp2p server configuration before redirect changes
   ansible.builtin.raw: |
     set -eu
@@ -22,15 +38,12 @@
     printf '%s\n' "$export_path"
   register: xp2p_server_redirect_export
   changed_when: true
+  when: (xp2p_server_redirect_additions + xp2p_server_redirect_removals) | length > 0
 
 - name: Show xp2p server export path
   ansible.builtin.debug:
     var: xp2p_server_redirect_export.stdout
-
-- name: Read current xp2p server redirects
-  ansible.builtin.raw: xp2p server redirect list
-  register: xp2p_server_redirects_before
-  changed_when: false
+  when: xp2p_server_redirect_export is changed
 
 - name: Remove retired managed xp2p server redirects
   ansible.builtin.raw: >-
@@ -39,10 +52,9 @@
     --tag {{ item.tag | quote }}
     --host {{ item.host | quote }}
     --quiet
-  loop: "{{ xp2p_server_redirect_network.retired_server_redirects | default([]) }}"
+  loop: "{{ xp2p_server_redirect_removals }}"
   register: xp2p_server_redirect_remove
   changed_when: true
-  when: item.cidr in xp2p_server_redirects_before.stdout
 
 - name: Add missing managed xp2p server redirects
   ansible.builtin.raw: >-
@@ -51,10 +63,9 @@
     --tag {{ item.tag | quote }}
     --host {{ item.host | quote }}
     --quiet
-  loop: "{{ xp2p_server_redirect_network.managed_server_redirects }}"
+  loop: "{{ xp2p_server_redirect_additions }}"
   register: xp2p_server_redirect_add
   changed_when: true
-  when: item.cidr not in xp2p_server_redirects_before.stdout
 
 - name: Verify managed xp2p server redirects
   ansible.builtin.raw: xp2p server redirect list
