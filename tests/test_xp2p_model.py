@@ -236,6 +236,7 @@ class XP2PModelTests(unittest.TestCase):
         view = self.module.architecture_xp2p_view(architecture_model, "management", "hub.example.test")
 
         self.assertEqual(intent["profile"], "vless-xhttp-tls")
+        self.assertEqual(intent["mode"], "proxy")
         self.assertEqual(intent["protocol"], "vless")
         self.assertEqual(intent["transport"], "xhttp")
         self.assertEqual(intent["security"], "tls")

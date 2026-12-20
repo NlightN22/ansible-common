@@ -149,6 +149,7 @@ def _endpoint_intent_from_xp2p(network_id: str, network: dict[str, Any], node_id
         "sni": network.get("server_name") or source.get("server_name") or network.get("endpoint_name") or host,
         "user": client.get("user") or client.get("email") or client.get("id") or client.get("host"),
         "password": client.get("password"),
+        "mode": client.get("mode") or client_defaults.get("mode") or "proxy",
         "profile": profile or "trojan-tls",
         "protocol": client.get("protocol") or client_defaults.get("protocol") or network.get("protocol") or source.get("protocol") or ("vless" if profile == "vless-xhttp-tls" else "trojan"),
         "transport": client.get("transport") or client_defaults.get("transport") or ("xhttp" if profile == "vless-xhttp-tls" else "tcp"),
