@@ -1,0 +1,4 @@
+interface:
+  display_name: "XP2P Routed Tunnel Rollout"
+  short_description: "Safely model and roll out native routed XP2P TUN connectivity"
+  default_prompt: "Use $xp2p-routed-tunnel-rollout to model, apply, and verify a native IP-routed XP2P tunnel."
