@@ -1,0 +1,29 @@
+---
+- name: Install pinned XP2P packages one member at a time
+  hosts: "{{ target_group | mandatory }}"
+  gather_facts: false
+  serial: 1
+
+  pre_tasks:
+    - name: Load environment XP2P variable files
+      ansible.builtin.include_vars:
+        file: "{{ xp2p_vars_file }}"
+      loop: "{{ xp2p_vars_files | default([]) }}"
+      loop_control:
+        loop_var: xp2p_vars_file
+        label: "{{ xp2p_vars_file }}"
+
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+    - name: Select XP2P member context
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_member_context
+
+  roles:
+    - role: ansible_common.core.xp2p_package_install

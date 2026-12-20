@@ -1,0 +1,30 @@
+---
+- name: Select OpenWrt XP2P package asset
+  ansible.builtin.set_fact:
+    xp2p_openwrt_package: "{{ resolved_xp2p_network.package.openwrt_aarch64_generic }}"
+  when: ansible_architecture | default('aarch64_generic') == 'aarch64_generic'
+
+- name: Validate OpenWrt XP2P package asset
+  ansible.builtin.assert:
+    that:
+      - xp2p_openwrt_package is mapping
+      - xp2p_openwrt_package.asset | default('') | length > 0
+      - xp2p_openwrt_package.sha256 | default('') | length == 64
+
+- name: Install pinned XP2P OpenWrt package
+  ansible.builtin.raw: |
+    set -eu
+    version='{{ resolved_xp2p_network.package.version }}'
+    if command -v xp2p >/dev/null 2>&1 && xp2p --version 2>&1 | grep -Fq "$version"; then
+      echo changed=false
+      exit 0
+    fi
+    package_path="$(mktemp).ipk"
+    trap 'rm -f "$package_path"' EXIT
+    wget -qO "$package_path" '{{ xp2p_package_release_base_url }}/{{ resolved_xp2p_network.package.release }}/{{ xp2p_openwrt_package.asset }}'
+    printf '%s  %s\n' '{{ xp2p_openwrt_package.sha256 }}' "$package_path" | sha256sum -c -
+    opkg install "$package_path"
+    xp2p --version 2>&1 | grep -Fq "$version"
+    echo changed=true
+  register: xp2p_package_install_openwrt
+  changed_when: "'changed=true' in xp2p_package_install_openwrt.stdout"

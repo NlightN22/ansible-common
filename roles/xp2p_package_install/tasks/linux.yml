@@ -1,0 +1,28 @@
+---
+- name: Validate Linux XP2P package asset
+  ansible.builtin.assert:
+    that:
+      - resolved_xp2p_network.package.server is mapping
+      - resolved_xp2p_network.package.server.asset | default('') | length > 0
+      - resolved_xp2p_network.package.server.sha256 | default('') | length == 64
+
+- name: Install pinned XP2P Linux package
+  ansible.builtin.shell: |
+    set -eu
+    version='{{ resolved_xp2p_network.package.version }}'
+    if command -v xp2p >/dev/null 2>&1 && xp2p --version 2>&1 | grep -Fq "$version"; then
+      echo changed=false
+      exit 0
+    fi
+    asset='{{ resolved_xp2p_network.package.server.asset }}'
+    package_path="$(mktemp --suffix=.deb)"
+    trap 'rm -f "$package_path"' EXIT
+    curl -fsSL '{{ xp2p_package_release_base_url }}/{{ resolved_xp2p_network.package.release }}/{{ resolved_xp2p_network.package.server.asset }}' -o "$package_path"
+    printf '%s  %s\n' '{{ resolved_xp2p_network.package.server.sha256 }}' "$package_path" | sha256sum -c -
+    apt-get install -y "$package_path"
+    xp2p --version 2>&1 | grep -Fq "$version"
+    echo changed=true
+  args:
+    executable: /bin/sh
+  register: xp2p_package_install_linux
+  changed_when: "'changed=true' in xp2p_package_install_linux.stdout"
