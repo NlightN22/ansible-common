@@ -36,6 +36,10 @@
       ansible.builtin.meta: end_host
       when: not (resolved_xp2p_network.is_server | default(false) | bool)
 
+    - name: Skip server redirect phase for transport-only models
+      ansible.builtin.meta: end_play
+      when: resolved_xp2p_network.managed_server_redirects | default([]) | length == 0
+
   roles:
     - role: ansible_common.core.xp2p_server_redirects_apply
 

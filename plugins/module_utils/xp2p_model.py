@@ -5,6 +5,7 @@ from __future__ import annotations
 from copy import deepcopy
 import re
 from typing import Any
+from urllib.parse import quote, urlencode
 
 from ansible.errors import AnsibleFilterError
 
@@ -221,6 +222,34 @@ def xp2p_client_endpoint_intents(model: dict[str, Any], node_id: str) -> list[di
         intents.append(intent)
 
     return sorted(intents, key=lambda item: (str(item["source"]), str(item["tag"])))
+
+
+def xp2p_client_endpoint_link(intent: Any) -> str:
+    """Render a native XP2P VLESS XHTTP link from one normalized intent."""
+    intent = _as_mapping(intent, "xp2p endpoint intent")
+    if intent.get("profile") != "vless-xhttp-tls":
+        raise AnsibleFilterError("XP2P endpoint link rendering currently supports only vless-xhttp-tls")
+    xhttp = intent.get("xhttp")
+    if not isinstance(xhttp, dict):
+        raise AnsibleFilterError("vless-xhttp-tls endpoint intent requires xhttp settings")
+    missing = [field for field in ("host", "port", "password", "server_name") if not intent.get(field)]
+    if missing:
+        raise AnsibleFilterError(f"XP2P endpoint intent is missing {', '.join(missing)}")
+
+    query = {
+        "encryption": "none",
+        "security": "tls",
+        "type": "xhttp",
+        "sni": str(intent["server_name"]),
+        "host": str(xhttp.get("host") or intent["server_name"]),
+        "path": str(xhttp.get("path") or "/xp2p"),
+        "mode": str(xhttp.get("mode") or "stream-one"),
+        "alpn": "h2",
+    }
+    fragment = quote(str(intent.get("user") or intent.get("tag") or "xp2p"), safe="")
+    credential = quote(str(intent["password"]), safe="")
+    host = str(intent["host"])
+    return f"vless://{credential}@{host}:{int(intent['port'])}?{urlencode(query)}#{fragment}"
 
 
 def xp2p_client_endpoint_tags(intents: Any, state: str = "present") -> list[str]:

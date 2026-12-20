@@ -33,6 +33,23 @@
   changed_when: "'changed=true' in xp2p_client_service_enable.stdout"
   when: xp2p_member_platform != 'windows'
 
+- name: Build model-owned XP2P client endpoint intents
+  ansible.builtin.set_fact:
+    resolved_xp2p_client_endpoints: >-
+      {{
+        resolved_architecture
+        | ansible_common.core.xp2p_client_endpoint_intents(inventory_hostname)
+      }}
+  no_log: true
+  when: xp2p_member_platform != 'windows'
+
+- name: Apply model-owned XP2P client endpoints
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_endpoints
+  vars:
+    xp2p_client_endpoints_operation: apply
+  when: xp2p_member_platform != 'windows'
+
 - name: Validate managed xp2p client redirects
   ansible.builtin.assert:
     that:

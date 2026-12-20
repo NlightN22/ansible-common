@@ -52,6 +52,7 @@
   ansible.builtin.raw: >-
     xp2p client install
     {% if item.link is defined %}-L '{{ item.link }}'
+    {% elif item.profile | default('') == 'vless-xhttp-tls' %}-L '{{ item | ansible_common.core.xp2p_client_endpoint_link }}'
     {% else %}-H '{{ item.host }}' -P '{{ item.port }}' -u '{{ item.user }}' -w '{{ item.password }}' -s '{{ item.sni | default(item.server_name) }}'
     {% endif %}
   loop: "{{ xp2p_client_endpoint_apply_plan.missing }}"
@@ -76,6 +77,7 @@
   ansible.builtin.raw: >-
     xp2p client install
     {% if item.item.link is defined %}-L '{{ item.item.link }}'
+    {% elif item.item.profile | default('') == 'vless-xhttp-tls' %}-L '{{ item.item | ansible_common.core.xp2p_client_endpoint_link }}'
     {% else %}-H '{{ item.item.host }}' -P '{{ item.item.port }}' -u '{{ item.item.user }}' -w '{{ item.item.password }}' -s '{{ item.item.sni | default(item.item.server_name) }}'
     {% endif %}
   loop: "{{ xp2p_client_endpoint_replace_removes.results | default([]) }}"
