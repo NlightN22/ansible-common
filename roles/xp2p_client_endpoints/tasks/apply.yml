@@ -196,5 +196,27 @@
     seconds: "{{ xp2p_client_endpoints_settle_seconds }}"
   when: xp2p_client_endpoint_heartbeat_cache_reset is changed
 
+- name: Read XP2P client service status after endpoint apply
+  ansible.builtin.raw: xp2p client service status
+  register: xp2p_client_endpoint_service_before
+  changed_when: false
+  failed_when: false
+
+- name: Start or restart XP2P client after endpoint changes
+  ansible.builtin.raw: >-
+    xp2p client service
+    {{ 'restart' if xp2p_client_endpoint_service_before.rc == 0 else 'start' }}
+  when: >-
+    xp2p_client_endpoint_absent_remove is changed
+    or xp2p_client_endpoint_additive_installs is changed
+    or xp2p_client_endpoint_reinstalls is changed
+    or xp2p_client_endpoint_heartbeat_modes is changed
+    or xp2p_client_endpoint_service_before.rc != 0
+  changed_when: true
+
+- name: Verify XP2P client service after endpoint apply
+  ansible.builtin.raw: xp2p client service status
+  changed_when: false
+
 - name: Run XP2P client endpoint healthcheck after apply
   ansible.builtin.include_tasks: healthcheck.yml

@@ -131,7 +131,7 @@ def _endpoint_intent_from_xp2p(network_id: str, network: dict[str, Any], node_id
         source = {}
     host_name = network.get("endpoint_name") or source.get("endpoint_name") or network.get("server") or network.get("hub")
     address = network.get("endpoint_address") or source.get("endpoint_address") or network.get("endpoint_host") or source.get("endpoint_host") or host_name
-    host = address
+    host = host_name
     tag = network.get("outbound_tag") or source.get("outbound_tag") or _endpoint_tag(network.get("endpoint_name") or host)
     client_defaults = network.get("client", {})
     if not isinstance(client_defaults, dict):

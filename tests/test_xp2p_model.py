@@ -242,7 +242,7 @@ class XP2PModelTests(unittest.TestCase):
         self.assertEqual(intent["security"], "tls")
 
         link = self.module.xp2p_client_endpoint_link(intent)
-        self.assertTrue(link.startswith("vless://00000000-0000-4000-8000-000000000001@192.0.2.10:443?"))
+        self.assertTrue(link.startswith("vless://00000000-0000-4000-8000-000000000001@rt.example.test:443?"))
         self.assertIn("type=xhttp", link)
         self.assertIn("path=%2Fxp2p%2Fmanagement", link)
         self.assertIn("mode=stream-one", link)
