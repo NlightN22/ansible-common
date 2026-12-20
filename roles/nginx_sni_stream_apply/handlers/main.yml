@@ -1,0 +1,5 @@
+---
+- name: Reload nginx after SNI validation
+  ansible.builtin.service:
+    name: nginx
+    state: reloaded

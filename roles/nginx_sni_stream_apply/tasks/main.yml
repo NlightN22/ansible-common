@@ -1,0 +1,113 @@
+---
+- name: Validate nginx SNI stream model
+  ansible.builtin.assert:
+    that:
+      - nginx_sni_stream_http_site_path | length > 0
+      - nginx_sni_stream_unrestricted_routes | length > 0
+      - nginx_sni_stream_restricted_routes | length > 0
+      - nginx_sni_stream_allowed_cidrs | length > 0
+      - nginx_sni_stream_http_backend is match('^127\\.0\\.0\\.1:[0-9]+$')
+
+- name: Install nginx stream module
+  ansible.builtin.apt:
+    name: "{{ nginx_sni_stream_module_package }}"
+    state: present
+    update_cache: true
+
+- name: Preserve nginx files before first SNI migration
+  ansible.builtin.copy:
+    src: "{{ item }}"
+    dest: "{{ item }}.ansible-before-sni"
+    remote_src: true
+    owner: root
+    group: root
+    mode: preserve
+    force: false
+  loop:
+    - "{{ nginx_sni_stream_main_config }}"
+    - "{{ nginx_sni_stream_http_site_path }}"
+
+- name: Reconcile nginx SNI front door with rollback
+  block:
+    - name: Ensure nginx stream include directory exists
+      ansible.builtin.file:
+        path: "{{ nginx_sni_stream_include_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Include managed nginx stream configurations
+      ansible.builtin.lineinfile:
+        path: "{{ nginx_sni_stream_main_config }}"
+        insertbefore: '^http\s*\{'
+        regexp: '^include /etc/nginx/streams-enabled/\*\.conf;$'
+        line: 'include /etc/nginx/streams-enabled/*.conf;'
+      notify: Reload nginx after SNI validation
+
+    - name: Remove public IPv6 TLS listener from HTTP site
+      ansible.builtin.lineinfile:
+        path: "{{ nginx_sni_stream_http_site_path }}"
+        regexp: '^\s*listen \[::\]:443 ssl.*$'
+        state: absent
+      notify: Reload nginx after SNI validation
+
+    - name: Move HTTP TLS site behind the SNI front door
+      ansible.builtin.lineinfile:
+        path: "{{ nginx_sni_stream_http_site_path }}"
+        regexp: '^\s*listen (?:443|127\.0\.0\.1:[0-9]+) ssl.*$'
+        line: "    listen {{ nginx_sni_stream_http_backend }} ssl;"
+      notify: Reload nginx after SNI validation
+
+    - name: Render nginx SNI stream configuration
+      ansible.builtin.template:
+        src: sni-frontdoor.conf.j2
+        dest: "{{ nginx_sni_stream_config_path }}"
+        owner: root
+        group: root
+        mode: "0644"
+      notify: Reload nginx after SNI validation
+
+    - name: Validate staged nginx SNI configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Apply validated nginx SNI configuration
+      ansible.builtin.meta: flush_handlers
+
+  rescue:
+    - name: Restore nginx main configuration after failed SNI validation
+      ansible.builtin.copy:
+        src: "{{ nginx_sni_stream_main_config }}.ansible-before-sni"
+        dest: "{{ nginx_sni_stream_main_config }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: preserve
+
+    - name: Restore nginx HTTP site after failed SNI validation
+      ansible.builtin.copy:
+        src: "{{ nginx_sni_stream_http_site_path }}.ansible-before-sni"
+        dest: "{{ nginx_sni_stream_http_site_path }}"
+        remote_src: true
+        owner: root
+        group: root
+        mode: preserve
+
+    - name: Disable failed managed nginx stream configuration
+      ansible.builtin.file:
+        path: "{{ nginx_sni_stream_config_path }}"
+        state: absent
+
+    - name: Validate restored nginx configuration
+      ansible.builtin.command: nginx -t
+      changed_when: false
+
+    - name: Reload restored nginx configuration
+      ansible.builtin.service:
+        name: nginx
+        state: reloaded
+
+    - name: Report nginx SNI migration failure
+      ansible.builtin.fail:
+        msg: "Nginx SNI front door validation failed; the previous configuration was restored."
