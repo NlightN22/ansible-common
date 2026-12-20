@@ -14,18 +14,49 @@
     state: present
     update_cache: true
 
+- name: Ensure nginx SNI backup directory exists
+  ansible.builtin.file:
+    path: "{{ nginx_sni_stream_backup_dir }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0700"
+
+- name: Check legacy adjacent nginx SNI backups
+  ansible.builtin.stat:
+    path: "{{ item.source }}.ansible-before-sni"
+  loop:
+    - source: "{{ nginx_sni_stream_main_config }}"
+      backup: "{{ nginx_sni_stream_backup_dir }}/nginx.conf"
+    - source: "{{ nginx_sni_stream_http_site_path }}"
+      backup: "{{ nginx_sni_stream_backup_dir }}/http-site.conf"
+  register: nginx_sni_stream_legacy_backups
+
+- name: Migrate legacy adjacent nginx SNI backups
+  ansible.builtin.command:
+    argv:
+      - mv
+      - "{{ item.item.source }}.ansible-before-sni"
+      - "{{ item.item.backup }}"
+  loop: "{{ nginx_sni_stream_legacy_backups.results }}"
+  loop_control:
+    label: "{{ item.item.source }}"
+  when: item.stat.exists
+
 - name: Preserve nginx files before first SNI migration
   ansible.builtin.copy:
-    src: "{{ item }}"
-    dest: "{{ item }}.ansible-before-sni"
+    src: "{{ item.source }}"
+    dest: "{{ item.backup }}"
     remote_src: true
     owner: root
     group: root
     mode: preserve
     force: false
   loop:
-    - "{{ nginx_sni_stream_main_config }}"
-    - "{{ nginx_sni_stream_http_site_path }}"
+    - source: "{{ nginx_sni_stream_main_config }}"
+      backup: "{{ nginx_sni_stream_backup_dir }}/nginx.conf"
+    - source: "{{ nginx_sni_stream_http_site_path }}"
+      backup: "{{ nginx_sni_stream_backup_dir }}/http-site.conf"
 
 - name: Reconcile nginx SNI front door with rollback
   block:
@@ -78,7 +109,7 @@
   rescue:
     - name: Restore nginx main configuration after failed SNI validation
       ansible.builtin.copy:
-        src: "{{ nginx_sni_stream_main_config }}.ansible-before-sni"
+        src: "{{ nginx_sni_stream_backup_dir }}/nginx.conf"
         dest: "{{ nginx_sni_stream_main_config }}"
         remote_src: true
         owner: root
@@ -87,7 +118,7 @@
 
     - name: Restore nginx HTTP site after failed SNI validation
       ansible.builtin.copy:
-        src: "{{ nginx_sni_stream_http_site_path }}.ansible-before-sni"
+        src: "{{ nginx_sni_stream_backup_dir }}/http-site.conf"
         dest: "{{ nginx_sni_stream_http_site_path }}"
         remote_src: true
         owner: root

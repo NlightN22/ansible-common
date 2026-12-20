@@ -3,6 +3,7 @@ nginx_sni_stream_module_package: libnginx-mod-stream
 nginx_sni_stream_main_config: /etc/nginx/nginx.conf
 nginx_sni_stream_include_dir: /etc/nginx/streams-enabled
 nginx_sni_stream_config_path: /etc/nginx/streams-enabled/sni-frontdoor.conf
+nginx_sni_stream_backup_dir: /etc/nginx/ansible-backups/sni-frontdoor
 nginx_sni_stream_public_port: 443
 nginx_sni_stream_reject_backend: 127.0.0.1:9
 nginx_sni_stream_unrestricted_routes: []
