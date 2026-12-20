@@ -20,6 +20,19 @@
       - >-
         xp2p_member_platform != 'openwrt'
         or xp2p_client_network.tunnel.client.policy_priority | default(0) | int > 0
+      - >-
+        xp2p_member_platform != 'openwrt'
+        or xp2p_client_network.current_member.routed_prefixes | default([]) | length == 0
+        or xp2p_client_network.tunnel.client.firewall_zone | default('') | length > 0
+      - >-
+        xp2p_client_network.current_member.routed_prefixes | default([])
+        | rejectattr('cidr', 'undefined') | list | length
+        == xp2p_client_network.current_member.routed_prefixes | default([]) | length
+      - >-
+        xp2p_member_platform != 'openwrt'
+        or xp2p_client_network.current_member.routed_prefixes | default([])
+        | rejectattr('destination_zone', 'undefined') | list | length
+        == xp2p_client_network.current_member.routed_prefixes | default([]) | length
   when: xp2p_member_platform != 'windows'
 
 - name: Check xp2p command
@@ -216,6 +229,61 @@
         xp2p_client_network.tunnel.mode == 'tun'
         and ('"tun_mode":"' ~ xp2p_client_network.tunnel.routing_mode ~ '"') not in (xp2p_client_mode_before.stdout | regex_replace('\\s+', ''))
       )
+
+- name: Reconcile OpenWrt XP2P routed-prefix firewall ownership
+  ansible.builtin.raw: |
+    set -eu
+    zone_section='xp2p_{{ network_id }}'
+    zone_name='{{ xp2p_client_network.tunnel.client.firewall_zone }}'
+    interface='{{ xp2p_client_network.tunnel.client.interface }}'
+    changed=false
+    ensure() {
+      section="$1" key="$2" value="$3"
+      current="$(uci -q get "firewall.${section}.${key}" 2>/dev/null || true)"
+      if [ "$current" != "$value" ]; then
+        uci set "firewall.${section}.${key}=${value}"
+        changed=true
+      fi
+    }
+    if [ "$(uci -q get "firewall.${zone_section}" 2>/dev/null || true)" != zone ]; then
+      uci -q delete "firewall.${zone_section}" 2>/dev/null || true
+      uci set "firewall.${zone_section}=zone"
+      changed=true
+    fi
+    ensure "$zone_section" name "$zone_name"
+    ensure "$zone_section" network "$interface"
+    ensure "$zone_section" input ACCEPT
+    ensure "$zone_section" output ACCEPT
+    ensure "$zone_section" forward REJECT
+    desired_sections=' {% for prefix in xp2p_client_network.current_member.routed_prefixes | default([]) %}xp2p_{{ network_id }}_to_{{ prefix.destination_zone }} {% endfor %}'
+    for section in $(uci -q show firewall | sed -n 's/^firewall\.\(xp2p_{{ network_id }}_to_[^.=]*\)=forwarding$/\1/p'); do
+      case "$desired_sections" in
+        *" $section "*) ;;
+        *) uci -q delete "firewall.${section}"; changed=true ;;
+      esac
+    done
+    {% for prefix in xp2p_client_network.current_member.routed_prefixes | default([]) %}
+    forward_section='xp2p_{{ network_id }}_to_{{ prefix.destination_zone }}'
+    test "$(uci -q get 'firewall.{{ prefix.destination_zone }}.name' 2>/dev/null || uci -q show firewall | grep -F ".name='{{ prefix.destination_zone }}'" || true)" != ''
+    if [ "$(uci -q get "firewall.${forward_section}" 2>/dev/null || true)" != forwarding ]; then
+      uci -q delete "firewall.${forward_section}" 2>/dev/null || true
+      uci set "firewall.${forward_section}=forwarding"
+      changed=true
+    fi
+    ensure "$forward_section" src "$zone_name"
+    ensure "$forward_section" dest '{{ prefix.destination_zone }}'
+    {% endfor %}
+    if $changed; then
+      uci commit firewall
+      /etc/init.d/firewall reload
+    fi
+    echo "changed=$changed"
+  register: xp2p_client_routed_firewall
+  changed_when: "'changed=true' in xp2p_client_routed_firewall.stdout"
+  when:
+    - xp2p_member_platform == 'openwrt'
+    - xp2p_client_network.tunnel.mode == 'tun'
+    - xp2p_client_network.current_member.routed_prefixes | default([]) | length > 0
 
 - name: Run XP2P client healthcheck
   ansible.builtin.include_role:

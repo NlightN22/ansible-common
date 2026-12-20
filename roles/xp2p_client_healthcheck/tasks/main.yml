@@ -181,6 +181,30 @@
   changed_when: false
   when: xp2p_member_platform != 'windows'
 
+- name: Validate OpenWrt XP2P routed-prefix firewall ownership
+  ansible.builtin.raw: |
+    set -eu
+    zone_section='xp2p_{{ network_id }}'
+    zone_name='{{ xp2p_client_network.tunnel.client.firewall_zone }}'
+    interface='{{ xp2p_client_network.tunnel.client.interface }}'
+    test "$(uci -q get "firewall.${zone_section}")" = zone
+    test "$(uci -q get "firewall.${zone_section}.name")" = "$zone_name"
+    test "$(uci -q get "firewall.${zone_section}.network")" = "$interface"
+    {% for prefix in xp2p_client_network.current_member.routed_prefixes | default([]) %}
+    test "$(uci -q get 'firewall.xp2p_{{ network_id }}_to_{{ prefix.destination_zone }}')" = forwarding
+    test "$(uci -q get 'firewall.xp2p_{{ network_id }}_to_{{ prefix.destination_zone }}.src')" = "$zone_name"
+    test "$(uci -q get 'firewall.xp2p_{{ network_id }}_to_{{ prefix.destination_zone }}.dest')" = '{{ prefix.destination_zone }}'
+    {% endfor %}
+    fw4 check
+    nft list ruleset | grep -F "forward_${zone_name}"
+    echo xp2p_routed_firewall_health=ok
+  register: xp2p_client_routed_firewall_health
+  changed_when: false
+  when:
+    - xp2p_member_platform == 'openwrt'
+    - xp2p_client_network.tunnel.mode == 'tun'
+    - xp2p_client_network.current_member.routed_prefixes | default([]) | length > 0
+
 - name: Collect xp2p client redirects on Windows
   ansible.windows.win_shell: |
     $ErrorActionPreference = 'Continue'
@@ -227,4 +251,8 @@
             (xp2p_client_mode_state.stdout | regex_replace('\\s+', ''))
           and 'xp2p_tun_health=ok' in xp2p_client_tun_health.stdout
         )
+      - >-
+        xp2p_member_platform != 'openwrt'
+        or xp2p_client_network.current_member.routed_prefixes | default([]) | length == 0
+        or 'xp2p_routed_firewall_health=ok' in xp2p_client_routed_firewall_health.stdout
     fail_msg: "XP2P client healthcheck failed on {{ inventory_hostname }}."

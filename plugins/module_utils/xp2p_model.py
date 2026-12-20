@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
-from ipaddress import ip_interface
+from ipaddress import ip_interface, ip_network
 import re
 from typing import Any
 from urllib.parse import quote, urlencode
@@ -139,6 +139,29 @@ def _tunnel_contract(network: dict[str, Any]) -> dict[str, Any]:
             raise AnsibleFilterError(f"XP2P tunnel.{role}.interface is required")
         _host_cidr(settings.get("address"), f"XP2P tunnel.{role}.address")
     return deepcopy(tunnel)
+
+
+def _routed_prefixes(peer: dict[str, Any], peer_id: str) -> list[dict[str, Any]]:
+    prefixes = peer.get("routed_prefixes", [])
+    if not isinstance(prefixes, list):
+        raise AnsibleFilterError(f"XP2P client {peer_id}.routed_prefixes must be a list")
+    result = []
+    for index, prefix in enumerate(prefixes):
+        if not isinstance(prefix, dict):
+            raise AnsibleFilterError(
+                f"XP2P client {peer_id}.routed_prefixes[{index}] must be a mapping"
+            )
+        cidr = prefix.get("cidr")
+        try:
+            normalized = str(ip_network(cidr, strict=True))
+        except (TypeError, ValueError) as error:
+            raise AnsibleFilterError(
+                f"XP2P client {peer_id}.routed_prefixes[{index}].cidr must be a network CIDR: {error}"
+            ) from error
+        item = deepcopy(prefix)
+        item["cidr"] = normalized
+        result.append(item)
+    return result
 
 
 def _first_member_for_host(members: Any, node_id: str) -> dict[str, Any] | None:
@@ -563,11 +586,13 @@ def architecture_xp2p_view(
     for peer_id, peer in peers.items():
         management_cidr = _host_cidr(peer.get("management_address"), f"XP2P client {peer_id}.management_address")
         user = peer.get("user") or peer_id
-        managed_server_redirects.append({
-            "cidr": management_cidr,
-            "host": endpoint_name,
-            "tag": f"{_slug(user)}{_slug(endpoint_name)}.rev",
-        })
+        reverse_tag = f"{_slug(user)}{_slug(endpoint_name)}.rev"
+        for cidr in [management_cidr, *[item["cidr"] for item in _routed_prefixes(peer, peer_id)]]:
+            managed_server_redirects.append({
+                "cidr": cidr,
+                "host": endpoint_name,
+                "tag": reverse_tag,
+            })
 
     view["hub_member"] = hub_member
     view["server_member"] = server_member

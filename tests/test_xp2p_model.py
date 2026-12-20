@@ -76,6 +76,9 @@ class XP2PModelTests(unittest.TestCase):
                             "host": "edge-b",
                             "user": "edge-b",
                             "management_address": "10.0.2.1/32",
+                            "routed_prefixes": [
+                                {"cidr": "10.2.0.0/24", "destination_zone": "lan"},
+                            ],
                         },
                         "directory-a": {
                             "host": "directory-a",
@@ -169,6 +172,13 @@ class XP2PModelTests(unittest.TestCase):
         hub = self.module.architecture_xp2p_view(self.model, "relay-a", "relay-a.example.test")
         self.assertIn("198.18.0.5/32", redirect_cidrs(client))
         self.assertEqual(server_redirects_by_cidr(hub)["10.0.2.1/32"]["tag"], "edge-brelay-a-example-test.rev")
+        self.assertEqual(server_redirects_by_cidr(hub)["10.2.0.0/24"]["tag"], "edge-brelay-a-example-test.rev")
+
+    def test_routed_prefixes_require_network_cidrs(self) -> None:
+        model = deepcopy(self.model)
+        model["networks"]["relay-a"]["peers"]["edge-b"]["routed_prefixes"][0]["cidr"] = "10.2.0.7/24"
+        with self.assertRaisesRegex(Exception, "must be a network CIDR"):
+            self.module.architecture_xp2p_view(model, "relay-a", "edge-b")
 
     def test_tunnel_contract_is_mandatory(self) -> None:
         model = deepcopy(self.model)
