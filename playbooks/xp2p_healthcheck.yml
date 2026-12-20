@@ -4,6 +4,14 @@
   gather_facts: false
 
   pre_tasks:
+    - name: Load environment XP2P variable files
+      ansible.builtin.include_vars:
+        file: "{{ xp2p_vars_file }}"
+      loop: "{{ xp2p_vars_files | default([]) }}"
+      loop_control:
+        loop_var: xp2p_vars_file
+        label: "{{ xp2p_vars_file }}"
+
     - name: Load architecture model
       ansible.builtin.include_role:
         name: ansible_common.core.model_load
