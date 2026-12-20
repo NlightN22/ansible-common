@@ -1,0 +1,4 @@
+---
+xp2p_server_config_path: /etc/xp2p/xp2p-server.toml
+xp2p_server_live_cert_path: "/etc/letsencrypt/live/{{ resolved_xp2p_network.server_name | default(resolved_xp2p_network.endpoint_name) }}/fullchain.pem"
+xp2p_server_live_key_path: "/etc/letsencrypt/live/{{ resolved_xp2p_network.server_name | default(resolved_xp2p_network.endpoint_name) }}/privkey.pem"

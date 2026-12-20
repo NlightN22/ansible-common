@@ -1,0 +1,72 @@
+---
+- name: Validate XP2P server transport model
+  ansible.builtin.assert:
+    that:
+      - resolved_xp2p_network.server_config is mapping
+      - resolved_xp2p_network.server_config.listen_port | default(0) | int > 0
+      - resolved_xp2p_network.server_config.profile | default('') | length > 0
+      - resolved_xp2p_network.server_config.xhttp is mapping
+      - resolved_xp2p_network.server_config.xhttp.path | default('') | length > 0
+      - resolved_xp2p_network.server_config.xhttp.mode | default('') | length > 0
+      - resolved_xp2p_network.endpoint_name | default('') | length > 0
+
+- name: Check XP2P server Desired configuration
+  ansible.builtin.stat:
+    path: "{{ xp2p_server_config_path }}"
+  register: xp2p_server_desired
+
+- name: Install XP2P server Desired configuration
+  ansible.builtin.command:
+    argv:
+      - xp2p
+      - server
+      - install
+      - --host
+      - "{{ resolved_xp2p_network.endpoint_name }}"
+      - --port
+      - "{{ resolved_xp2p_network.server_config.listen_port | string }}"
+      - --profile
+      - "{{ resolved_xp2p_network.server_config.profile }}"
+      - --cert
+      - "{{ xp2p_server_live_cert_path }}"
+      - --key
+      - "{{ xp2p_server_live_key_path }}"
+  register: xp2p_server_install
+  when: not xp2p_server_desired.stat.exists
+
+- name: Reconcile XP2P server XHTTP Desired settings
+  community.general.ini_file:
+    path: "{{ xp2p_server_config_path }}"
+    section: server.xhttp
+    option: "{{ item.key }}"
+    value: "{{ item.value | string | to_json }}"
+    no_extra_spaces: true
+    mode: "0600"
+  loop:
+    - key: path
+      value: "{{ resolved_xp2p_network.server_config.xhttp.path }}"
+    - key: host
+      value: "{{ resolved_xp2p_network.server_config.xhttp.host | default(resolved_xp2p_network.endpoint_name) }}"
+    - key: mode
+      value: "{{ resolved_xp2p_network.server_config.xhttp.mode }}"
+  register: xp2p_server_xhttp_settings
+
+- name: Read XP2P server service status
+  ansible.builtin.command: xp2p server service status
+  register: xp2p_server_service_before
+  changed_when: false
+  failed_when: false
+
+- name: Start or restart XP2P server after transport changes
+  ansible.builtin.command: >-
+    xp2p server service
+    {{ 'restart' if xp2p_server_service_before.rc == 0 else 'start' }}
+  when: >-
+    xp2p_server_install is changed
+    or xp2p_server_xhttp_settings is changed
+    or xp2p_server_service_before.rc != 0
+  changed_when: true
+
+- name: Verify XP2P server service
+  ansible.builtin.command: xp2p server service status
+  changed_when: false

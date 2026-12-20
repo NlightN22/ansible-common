@@ -504,6 +504,9 @@ def architecture_xp2p_view(
     if isinstance(hub, str) and isinstance(node_data.get(hub), dict):
         hub_member = _deep_merge(hub_member, node_data[hub])
     server_host = _server_host(source, hub)
+    server_config = source.get("server", view.get("server", {}))
+    if not isinstance(server_config, dict):
+        server_config = {}
     server_member = {"role": "server", "host": server_host}
     if isinstance(server_host, str) and isinstance(node_data.get(server_host), dict):
         server_member = _deep_merge(server_member, node_data[server_host])
@@ -521,6 +524,7 @@ def architecture_xp2p_view(
     view["hub_member"] = hub_member
     view["server_member"] = server_member
     view["server"] = server_host
+    view["server_config"] = deepcopy(server_config)
     view["peers"] = peers
     view["clients"] = list(peers.values())
     view["members"] = _deep_merge({str(hub): hub_member}, peers)

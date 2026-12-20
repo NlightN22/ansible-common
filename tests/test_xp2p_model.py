@@ -233,6 +233,7 @@ class XP2PModelTests(unittest.TestCase):
         }
 
         intent = self.module.xp2p_client_endpoint_intents(architecture_model, "router-a")[0]
+        view = self.module.architecture_xp2p_view(architecture_model, "management", "hub.example.test")
 
         self.assertEqual(intent["profile"], "vless-xhttp-tls")
         self.assertEqual(intent["protocol"], "vless")
@@ -246,6 +247,7 @@ class XP2PModelTests(unittest.TestCase):
         self.assertIn("mode=stream-one", link)
         self.assertIn("alpn=h2", link)
         self.assertTrue(link.endswith("#router-a"))
+        self.assertEqual(view["server_config"]["profile"], "vless-xhttp-tls")
         self.assertEqual(intent["flow"], "")
         self.assertEqual(intent["password"], "00000000-0000-4000-8000-000000000001")
         self.assertEqual(
