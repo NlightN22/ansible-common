@@ -2,6 +2,15 @@
 - name: Select 3x-ui star model
   ansible.builtin.set_fact:
     three_x_ui_hub_star: "{{ three_x_ui_star }}"
+    # shared: the hub is also managed by another infrastructure; only this
+    # consumer's own clients may be changed. owned: full hub management.
+    three_x_ui_hub_ownership: "{{ three_x_ui_star.ownership | default('shared') }}"
+
+- name: Validate 3x-ui hub ownership
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_hub_ownership in ['shared', 'owned']
+    fail_msg: "three_x_ui_star.ownership must be 'shared' or 'owned'."
 
 - name: Validate 3x-ui star model
   ansible.builtin.assert:
@@ -129,6 +138,7 @@
   no_log: true
   delegate_to: "{{ three_x_ui_hub_panel_api_delegate_to }}"
   when: >-
+    three_x_ui_hub_ownership == 'owned' and
     (
       three_x_ui_hub_managed_inbound_sniffing.routeOnly | default(false) | bool
     ) != (three_x_ui_hub_star.panel.route_only | bool)
@@ -298,11 +308,22 @@
   loop: "{{ three_x_ui_hub_star.clients }}"
   no_log: true
 
+- name: Report shared-hub inbound drift without changing it
+  ansible.builtin.debug:
+    msg: >-
+      Shared hub {{ inventory_hostname }}: inbound routeOnly differs from the model;
+      left unchanged because the hub is not owned by this consumer.
+  when:
+    - three_x_ui_hub_ownership == 'shared'
+    - (three_x_ui_hub_managed_inbound_sniffing.routeOnly | default(false) | bool) != (three_x_ui_hub_star.panel.route_only | bool)
+
 - name: Apply 3x-ui hub runtime local SOCKS inbound
   ansible.builtin.include_tasks: local_socks_apply.yml
+  when: three_x_ui_hub_ownership == 'owned'
 
 - name: Apply 3x-ui reverse portals and LAN routes for star clients
   ansible.builtin.include_tasks: xray_reverse_routes_apply.yml
+  when: three_x_ui_hub_ownership == 'owned'
 
 - name: Report 3x-ui star client apply result
   ansible.builtin.debug:
