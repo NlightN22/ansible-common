@@ -89,7 +89,11 @@
     set -eu
     staged='{{ xp2p_dat_refresh_model.remote_dat_dir }}/.{{ item.name }}.ansible-staging'
     rm -f "$staged"
-    if command -v uclient-fetch >/dev/null 2>&1; then
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --retry 3 --connect-timeout 10 \
+        --max-time '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' \
+        -o "$staged" '{{ item.url }}'
+    elif command -v uclient-fetch >/dev/null 2>&1; then
       uclient-fetch -T '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' -O "$staged" '{{ item.url }}'
     else
       wget -T '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' -O "$staged" '{{ item.url }}'

@@ -20,6 +20,7 @@
     xp2p_dat_refresh_cache_dir: "{{ xp2p_openwrt_policy_dat_cache_dir }}"
     xp2p_dat_refresh_force: "{{ xp2p_openwrt_policy_dat_force }}"
     xp2p_dat_refresh_transfer_mode: "{{ xp2p_openwrt_policy_dat_transfer_mode }}"
+    xp2p_dat_refresh_transfer_timeout_seconds: "{{ xp2p_openwrt_policy_dat_transfer_timeout_seconds }}"
     xp2p_dat_refresh_scp_extra_args: "{{ xp2p_openwrt_policy_scp_extra_args }}"
     xp2p_dat_refresh_restart_service: false
   when: xp2p_openwrt_policy_dat_model.dat_files | length > 0

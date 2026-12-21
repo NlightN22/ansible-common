@@ -49,7 +49,8 @@ def test_remote_download_stages_before_verified_atomic_promotion():
     promote = next(task for task in tasks if task["name"].startswith("Verify staged"))
 
     assert "xp2p_dat_refresh_transfer_mode == 'remote_download'" in download["when"]
-    assert "uclient-fetch" in download["ansible.builtin.raw"]
+    assert "command -v curl" in download["ansible.builtin.raw"]
+    assert "--max-time" in download["ansible.builtin.raw"]
     assert ".ansible-staging" in download["ansible.builtin.raw"]
     assert "sha256sum -c" in promote["ansible.builtin.raw"]
     assert "mv -f" in promote["ansible.builtin.raw"]
