@@ -617,6 +617,8 @@ def architecture_xp2p_view(
     view["server_config"] = deepcopy(server_config)
     view["peers"] = peers
     view["clients"] = list(peers.values())
+    # Connection-only users (phones, laptops) without tunnel identity.
+    view["server_users"] = deepcopy(source.get("server_users", view.get("server_users", [])) or [])
     view["members"] = _deep_merge({str(hub): hub_member}, peers)
     view["managed_redirects"] = managed_redirects
     view["managed_server_redirects"] = managed_server_redirects

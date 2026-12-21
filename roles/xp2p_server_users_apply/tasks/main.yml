@@ -3,7 +3,7 @@
   ansible.builtin.set_fact:
     xp2p_declared_server_users: >-
       {{
-        resolved_xp2p_network.clients
+        (resolved_xp2p_network.clients + (resolved_xp2p_network.server_users | default([])))
         | selectattr('user', 'defined')
         | selectattr('password', 'defined')
         | selectattr('password', 'ne', '')
@@ -40,7 +40,7 @@
     {% if item.user in xp2p_server_users_before.stdout %}
     xp2p server user update '{{ item.user }}' --password '{{ item.password }}'
     {% else %}
-    xp2p server user add --id '{{ item.user }}' --host '{{ resolved_xp2p_network.endpoint_name }}' --password '{{ item.password }}'
+    xp2p server user add --id '{{ item.user }}' --host '{{ resolved_xp2p_network.endpoint_name }}' --password '{{ item.password }}'{% if not (item.reverse | default(true) | bool) %} --no-reverse{% endif %}
     {% endif %}
   loop: "{{ xp2p_declared_server_users }}"
   loop_control:
