@@ -232,6 +232,7 @@ class XP2PModelTests(unittest.TestCase):
         overlay_intent = next(intent for intent in intents if intent["source"] == "three_x_ui:overlay-a")
         self.assertEqual(overlay_intent["password"], "overlay-secret")
         self.assertEqual(overlay_intent["mode"], "proxy")
+        self.assertEqual(overlay_intent["host"], "overlay-a.example.test")
         self.assertEqual(
             self.module.xp2p_client_endpoint_tags(intents),
             ["proxy-overlay-a-example-test", "proxy-relay-a-example-test"],

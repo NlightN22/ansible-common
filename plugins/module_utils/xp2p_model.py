@@ -227,7 +227,10 @@ def _endpoint_intent_from_xray_overlay(network_id: str, network: dict[str, Any],
         panel = {}
     host_name = endpoint.get("host")
     address = endpoint.get("address") or host_name
-    host = address
+    # XP2P 0.3.x derives the outbound tag from --host and does not expose an
+    # install-time --tag option. Keep the stable DNS identity here; address is
+    # retained separately for modeled underlay routing.
+    host = host_name or address
     protocol = panel.get("protocol") or network.get("protocol") or source.get("protocol") or "trojan"
     return {
         "tag": network.get("outbound_tag") or source.get("outbound_tag") or _endpoint_tag(host_name),
