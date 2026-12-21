@@ -84,3 +84,20 @@ def test_multi_policy_reconcile_does_not_apply_one_policy_selection_to_another()
     )
     assert plan["desired"]["rules"][0]["outboundTag"] == "proxy-dcpkt2"
     assert plan["desired"]["rules"][1]["outboundTag"] == "proxy-sw"
+
+
+def test_multi_policy_reconcile_preserves_one_selection_across_all_policy_rules():
+    expected = multi_policy_fragment()
+    expected["rules"].insert(1, {
+        "ruleTag": "secure-policy-ru", "ip": ["geoip:ru"], "outboundTag": "proxy-ex4"
+    })
+    actual = deepcopy(expected)
+    actual["rules"][0]["outboundTag"] = "proxy-dcpkt2"
+    actual["rules"][1]["outboundTag"] = "proxy-dcpkt2"
+    plan = module.xray_multi_policy_fragment_plan(
+        expected,
+        {"managed": actual, "runtime": actual},
+        {"ru": ["proxy-ex4", "proxy-dcpkt2", "wan_direct"], "international": ["proxy-sw", "wan_direct"]},
+    )
+    assert [rule["outboundTag"] for rule in plan["desired"]["rules"][:2]] == ["proxy-dcpkt2", "proxy-dcpkt2"]
+    assert not plan["file_changed"]

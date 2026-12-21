@@ -117,7 +117,8 @@ case "$command" in
     trap 'rm -f "$candidate"' EXIT HUP INT TERM
     jq -e --arg rule_tag "$rule_tag" --arg desired "$desired_tag" --argjson candidates "$candidate_tags_json" '
       ($candidates | index($desired)) != null and
-      ([.rules[] | select(.ruleTag? == $rule_tag)] | length == 1) and
+      ([.rules[] | select(.ruleTag? == $rule_tag)] | length >= 1) and
+      ([.rules[] | select(.ruleTag? == $rule_tag) | .outboundTag] | unique | length == 1) and
       ([.rules[] | select(.ruleTag? == $rule_tag)][0].outboundTag as $current |
         $current != null and ($candidates | index($current)) != null)
     ' "$routing_file" >/dev/null

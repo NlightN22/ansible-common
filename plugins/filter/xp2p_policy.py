@@ -159,8 +159,15 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
                 raise AnsibleFilterError(f"policy {policy_id!r} must end with an explicit direct fallback")
             policy_candidates[policy_id] = candidate_tags
 
-        match = _mapping(policy.get("match", {}), f"policy {policy_id} match")
-        policy_rules.append(_match_rule(policy_id, match, candidate_tags[0]))
+        if "matches" in policy:
+            matches = _list(policy["matches"], f"policy {policy_id} matches")
+            if not matches:
+                raise AnsibleFilterError(f"policy {policy_id!r} matches must not be empty")
+        else:
+            matches = [policy.get("match", {})]
+        for index, raw_match in enumerate(matches):
+            match = _mapping(raw_match, f"policy {policy_id} match {index + 1}")
+            policy_rules.append(_match_rule(policy_id, match, candidate_tags[0]))
         normalized_policies.append({
             "id": policy_id,
             "action": action,

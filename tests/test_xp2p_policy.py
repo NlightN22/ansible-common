@@ -90,3 +90,18 @@ def test_plan_accepts_xray_native_domain_and_ip_rule_tokens():
     rule = next(rule for rule in plan["routing_fragment"]["rules"] if rule["ruleTag"] == "secure-policy-ru")
     assert rule["domain"] == ["domain:example.ru", "geosite:category-ru"]
     assert rule["ip"] == ["geoip:ru", "192.0.2.0/24"]
+
+
+def test_plan_renders_multiple_or_match_rules_for_one_policy():
+    value = model()
+    value["traffic_policies"][0].pop("match")
+    value["traffic_policies"][0]["matches"] = [
+        {"domains": ["domain:example.ru"]},
+        {"ip_rules": ["geoip:ru"]},
+    ]
+    plan = MODULE.xp2p_policy_plan(value, TRANSPORTS)
+    rules = [rule for rule in plan["routing_fragment"]["rules"] if rule["ruleTag"] == "secure-policy-ru"]
+    assert rules == [
+        {"type": "field", "ruleTag": "secure-policy-ru", "outboundTag": "proxy-edge-a", "domain": ["domain:example.ru"]},
+        {"type": "field", "ruleTag": "secure-policy-ru", "outboundTag": "proxy-edge-a", "ip": ["geoip:ru"]},
+    ]
