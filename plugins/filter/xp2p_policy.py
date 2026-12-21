@@ -13,6 +13,7 @@ from ansible.errors import AnsibleFilterError
 _ID_RE = re.compile(r"^[a-z][a-z0-9_-]*$")
 _MATCH_FIELDS = {
     "domains": "domain",
+    "ip_rules": "ip",
     "ipv4_cidrs": "ip",
     "source_ipv4_cidrs": "source",
     "inbound_tags": "inboundTag",

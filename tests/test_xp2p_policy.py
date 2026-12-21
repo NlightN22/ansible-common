@@ -78,3 +78,15 @@ def test_plan_rejects_duplicate_policy_ids():
     value["traffic_policies"].append(value["traffic_policies"][0].copy())
     with pytest.raises(AnsibleFilterError, match="invalid or duplicated"):
         MODULE.xp2p_policy_plan(value, TRANSPORTS)
+
+
+def test_plan_accepts_xray_native_domain_and_ip_rule_tokens():
+    value = model()
+    value["traffic_policies"][0]["match"] = {
+        "domains": ["domain:example.ru", "geosite:category-ru"],
+        "ip_rules": ["geoip:ru", "192.0.2.0/24"],
+    }
+    plan = MODULE.xp2p_policy_plan(value, TRANSPORTS)
+    rule = next(rule for rule in plan["routing_fragment"]["rules"] if rule["ruleTag"] == "secure-policy-ru")
+    assert rule["domain"] == ["domain:example.ru", "geosite:category-ru"]
+    assert rule["ip"] == ["geoip:ru", "192.0.2.0/24"]
