@@ -21,3 +21,9 @@ def test_underlay_does_not_duplicate_a_rule_when_uci_commit_activates_it():
     assert 'while [ "$count" -gt 1 ]; do' in TASKS
     assert 'ip -4 rule del priority' in TASKS
     assert "'uci_changed=true' in" in TASKS
+
+
+def test_underlay_rules_match_router_originated_traffic_only():
+    assert 'uci set "network.${section}.in=loopback"' in TASKS
+    assert 'iif lo lookup' in TASKS
+    assert '(iif lo )?lookup' in TASKS
