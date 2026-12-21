@@ -8,7 +8,13 @@ import os
 from pathlib import Path
 import re
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11 (for example Ubuntu 22.04)
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
 
 
 def main() -> int:
@@ -20,7 +26,7 @@ def main() -> int:
 
     path = Path(args.config)
     original = path.read_text(encoding="utf-8")
-    tomllib.loads(original)
+    _toml_check(original)
     lines = original.splitlines(keepends=True)
     in_server = False
     found: set[str] = set()
@@ -43,7 +49,7 @@ def main() -> int:
     if found != set(desired):
         raise SystemExit(f"missing XP2P server TUN keys: {sorted(set(desired) - found)}")
     updated = "".join(lines)
-    tomllib.loads(updated)
+    _toml_check(updated)
     if updated == original:
         print("changed=false")
         return 0

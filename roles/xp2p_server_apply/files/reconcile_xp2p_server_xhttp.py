@@ -8,11 +8,22 @@ import os
 from pathlib import Path
 import re
 import tempfile
-import tomllib
+try:
+    import tomllib
+except ModuleNotFoundError:  # Python < 3.11 (for example Ubuntu 22.04)
+    try:
+        import tomli as tomllib
+    except ModuleNotFoundError:
+        tomllib = None
 
 
 TABLE_RE = re.compile(r"^(?P<indent>\s*)\[\[?[^]]+\]\]?\s*$")
 XHTTP_RE = re.compile(r"^(?P<indent>\s*)\[server\.xhttp\]\s*$")
+
+
+def _toml_check(text: str) -> None:
+    if tomllib is not None:
+        tomllib.loads(text)
 
 
 def parse_args() -> argparse.Namespace:
@@ -33,7 +44,7 @@ def main() -> int:
     args = parse_args()
     config_path = Path(args.config)
     original = config_path.read_bytes()
-    tomllib.loads(original.decode("utf-8"))
+    _toml_check(original.decode("utf-8"))
     lines = original.decode("utf-8").splitlines(keepends=True)
 
     headers = [(index, match) for index, line in enumerate(lines) if (match := XHTTP_RE.match(line.rstrip("\r\n")))]
@@ -77,7 +88,7 @@ def main() -> int:
         lines[end:end] = [f"{option_indent}{key} = {toml_string(desired[key])}\n" for key in missing]
 
     updated = "".join(lines).encode("utf-8")
-    tomllib.loads(updated.decode("utf-8"))
+    _toml_check(updated.decode("utf-8"))
     if updated == original:
         print("changed=false")
         return 0
