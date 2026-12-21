@@ -26,3 +26,18 @@
     executable: /bin/sh
   register: xp2p_package_install_linux
   changed_when: "'changed=true' in xp2p_package_install_linux.stdout"
+
+- name: Ensure a TOML reader for XP2P reconcile helpers on Python < 3.11
+  ansible.builtin.shell: |
+    set -eu
+    if python3 -c 'import sys; sys.exit(0 if sys.version_info >= (3, 11) else 1)'; then
+      echo changed=false; exit 0
+    fi
+    if python3 -c 'import tomli' 2>/dev/null; then echo changed=false; exit 0; fi
+    DEBIAN_FRONTEND=noninteractive apt-get install -y -q python3-tomli >/dev/null
+    python3 -c 'import tomli'
+    echo changed=true
+  args:
+    executable: /bin/sh
+  register: xp2p_package_install_tomli
+  changed_when: "'changed=true' in xp2p_package_install_tomli.stdout"

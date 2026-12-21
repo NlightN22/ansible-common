@@ -20,7 +20,7 @@
 - name: Check declared XP2P server user credentials
   ansible.builtin.raw: >-
     python3 -c
-    'import sys,tomllib;
+    'import sys; tomllib=__import__("tomllib" if sys.version_info >= (3, 11) else "tomli");
     data=tomllib.load(open("/etc/xp2p/xp2p-server.toml","rb"));
     users=data.get("server",{}).get("users",[]);
     sys.exit(0 if any(str(u.get("user_label","")) == sys.argv[1] and str(u.get("active_credential","")) == sys.argv[2] for u in users) else 3)'
