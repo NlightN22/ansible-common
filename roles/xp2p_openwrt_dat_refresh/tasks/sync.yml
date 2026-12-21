@@ -88,14 +88,26 @@
   ansible.builtin.raw: |
     set -eu
     staged='{{ xp2p_dat_refresh_model.remote_dat_dir }}/.{{ item.name }}.ansible-staging'
-    rm -f "$staged"
-    if command -v curl >/dev/null 2>&1; then
-      curl -fsSL --retry 3 --connect-timeout 10 \
+    expected='{{ xp2p_dat_refresh_local_stat.checksum }}'
+    expected_size='{{ xp2p_dat_refresh_local_stat.size | int }}'
+    staged_ok=false
+    if [ -s "$staged" ] && [ "$(wc -c < "$staged" | tr -d ' ')" = "$expected_size" ]; then
+      if printf '%s  %s\n' "$expected" "$staged" | sha256sum -c - >/dev/null 2>&1; then
+        staged_ok=true
+      fi
+    fi
+    if [ "$staged_ok" = true ]; then
+      exit 0
+    elif command -v curl >/dev/null 2>&1; then
+      curl -fsSL --retry 10 --retry-all-errors --retry-delay 2 \
+        --continue-at - --connect-timeout 10 \
         --max-time '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' \
         -o "$staged" '{{ item.url }}'
     elif command -v uclient-fetch >/dev/null 2>&1; then
+      rm -f "$staged"
       uclient-fetch -T '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' -O "$staged" '{{ item.url }}'
     else
+      rm -f "$staged"
       wget -T '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' -O "$staged" '{{ item.url }}'
     fi
   loop: "{{ xp2p_dat_refresh_model.dat_files }}"
