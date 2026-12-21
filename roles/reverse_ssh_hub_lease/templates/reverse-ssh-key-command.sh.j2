@@ -1,0 +1,12 @@
+#!/bin/sh
+set -eu
+
+bind_address="${1:-}"
+port="${2:-}"
+expected="{{ reverse_ssh_hub_lease_helper_path }} release $bind_address $port"
+
+case "${SSH_ORIGINAL_COMMAND:-}" in
+  "$expected") exec {{ reverse_ssh_hub_lease_helper_path }} release "$bind_address" "$port" ;;
+  '') exec /bin/false ;;
+  *) echo 'command is not permitted for this reverse SSH key' >&2; exit 126 ;;
+esac

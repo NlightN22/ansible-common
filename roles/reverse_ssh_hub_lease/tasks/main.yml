@@ -6,6 +6,7 @@
       - item.remote_bind_address in ['127.0.0.1', '::1']
       - item.remote_port | int > 0
       - item.remote_port | int < 65536
+      - item.public_key | default('') is match('^ssh-(ed25519|rsa) [A-Za-z0-9+/=]+(?: .*)?$')
     fail_msg: "Reverse SSH hub leases must be explicit loopback listeners with valid ports."
   loop: "{{ reverse_ssh_hub_lease_allowed_listeners }}"
 
@@ -16,3 +17,23 @@
     owner: root
     group: root
     mode: "0755"
+
+- name: Install reverse SSH restricted-key dispatcher
+  ansible.builtin.template:
+    src: reverse-ssh-key-command.sh.j2
+    dest: "{{ reverse_ssh_hub_lease_dispatcher_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Authorize modeled reverse SSH keys with restricted lease command
+  ansible.builtin.lineinfile:
+    path: "{{ reverse_ssh_hub_lease_authorized_keys_path }}"
+    regexp: "^(?:[^ ]+ )?{{ (item.public_key.split()[0] ~ ' ' ~ item.public_key.split()[1]) | regex_escape }}(?: .*)?$"
+    line: >-
+      restrict,port-forwarding,permitlisten="{{ item.remote_bind_address }}:{{ item.remote_port }}",permitopen="{{ item.target_host }}:{{ item.target_port }}",command="{{ reverse_ssh_hub_lease_dispatcher_path }} {{ item.remote_bind_address }} {{ item.remote_port }}" {{ item.public_key.split()[0] }} {{ item.public_key.split()[1] }} reverse-ssh-{{ item.host }}
+    owner: root
+    group: root
+    mode: "0600"
+  loop: "{{ reverse_ssh_hub_lease_allowed_listeners }}"
+  no_log: true

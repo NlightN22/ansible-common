@@ -1,4 +1,6 @@
 ---
 reverse_ssh_hub_lease_helper_path: /usr/local/sbin/reverse-ssh-lease
+reverse_ssh_hub_lease_dispatcher_path: /usr/local/sbin/reverse-ssh-key-command
+reverse_ssh_hub_lease_authorized_keys_path: /root/.ssh/authorized_keys
 reverse_ssh_hub_lease_allowed_listeners: []
 reverse_ssh_hub_lease_termination_timeout_seconds: 5

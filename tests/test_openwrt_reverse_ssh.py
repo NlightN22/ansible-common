@@ -36,3 +36,11 @@ def test_reverse_ssh_hub_lease_is_allowlisted_and_owner_checked():
     assert "sshd-session" in helper
     assert "refusing owner" in helper
     assert "kill -KILL" in helper
+
+    dispatcher = (ROOT / "roles/reverse_ssh_hub_lease/templates/reverse-ssh-key-command.sh.j2").read_text()
+    tasks = (ROOT / "roles/reverse_ssh_hub_lease/tasks/main.yml").read_text()
+    assert "SSH_ORIGINAL_COMMAND" in dispatcher
+    assert "command is not permitted" in dispatcher
+    assert "permitlisten" in tasks
+    assert "permitopen" in tasks
+    assert "no_log: true" in tasks
