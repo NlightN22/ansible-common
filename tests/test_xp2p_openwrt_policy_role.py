@@ -21,7 +21,10 @@ def test_policy_role_uses_atomic_publisher_without_global_network_reload():
 def test_policy_role_uses_independent_policy_reconciliation():
     observe = (ROOT / "roles/xp2p_openwrt_policy/tasks/observe.yml").read_text(encoding="utf-8")
     assert "xray_multi_policy_fragment_plan" in observe
-    assert "jq -Mcn" in observe
+    assert "xp2p_openwrt_policy_observed_managed" in observe
+    assert "xp2p_openwrt_policy_observed_runtime" in observe
+    assert "xp2p_openwrt_policy_observed_outbounds" in observe
+    assert "--argjson" not in observe
 
 
 def test_policy_role_syncs_verified_xray_assets_before_publication():

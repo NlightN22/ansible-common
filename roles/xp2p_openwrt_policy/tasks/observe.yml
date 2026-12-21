@@ -1,23 +1,36 @@
 ---
-- name: Read owned and live XP2P policy fragments
+- name: Read owned XP2P policy routing fragment
   ansible.builtin.raw: |
     set -eu
-    managed='{"rules":[]}'
-    runtime='{"rules":[]}'
-    outbounds='{"outbounds":[]}'
-    [ ! -f '{{ xp2p_openwrt_policy_routing_file }}' ] || managed="$(jq -Mc '{rules: (.rules // [])}' '{{ xp2p_openwrt_policy_routing_file }}')"
-    [ ! -f /etc/xp2p/.state/live/config-client/xray.json ] || runtime="$(jq -Mc '{rules: (.routing.rules // [])}' /etc/xp2p/.state/live/config-client/xray.json)"
-    [ ! -f '{{ xp2p_openwrt_policy_outbounds_file }}' ] || outbounds="$(jq -Mc '{outbounds: (.outbounds // [])}' '{{ xp2p_openwrt_policy_outbounds_file }}')"
-    jq -Mcn --argjson managed "$managed" --argjson runtime "$runtime" --argjson outbounds "$outbounds" \
-      '{routing: {managed: $managed, runtime: $runtime}, outbounds: $outbounds}'
-  register: xp2p_openwrt_policy_observed
+    [ -f '{{ xp2p_openwrt_policy_routing_file }}' ] &&
+      jq -Mc '{rules: (.rules // [])}' '{{ xp2p_openwrt_policy_routing_file }}' ||
+      printf '%s\n' '{"rules":[]}'
+  register: xp2p_openwrt_policy_observed_managed
+  changed_when: false
+
+- name: Read live XP2P policy routing rules
+  ansible.builtin.raw: |
+    set -eu
+    [ -f /etc/xp2p/.state/live/config-client/xray.json ] &&
+      jq -Mc '{rules: (.routing.rules // [])}' /etc/xp2p/.state/live/config-client/xray.json ||
+      printf '%s\n' '{"rules":[]}'
+  register: xp2p_openwrt_policy_observed_runtime
+  changed_when: false
+
+- name: Read owned XP2P appended outbounds
+  ansible.builtin.raw: |
+    set -eu
+    [ -f '{{ xp2p_openwrt_policy_outbounds_file }}' ] &&
+      jq -Mc '{outbounds: (.outbounds // [])}' '{{ xp2p_openwrt_policy_outbounds_file }}' ||
+      printf '%s\n' '{"outbounds":[]}'
+  register: xp2p_openwrt_policy_observed_outbounds
   changed_when: false
 
 - name: Preserve unowned appended XP2P outbounds
   ansible.builtin.set_fact:
     xp2p_openwrt_policy_desired_outbounds:
       outbounds: >-
-        {{ ((xp2p_openwrt_policy_observed.stdout | from_json).outbounds.outbounds
+        {{ ((xp2p_openwrt_policy_observed_outbounds.stdout | from_json).outbounds
             | rejectattr('tag', 'equalto', 'blocked') | list)
            + xp2p_openwrt_policy_plan.outbounds_fragment.outbounds }}
 
@@ -26,9 +39,12 @@
     xp2p_openwrt_policy_routing_plan: >-
       {{ xp2p_openwrt_policy_plan.routing_fragment
          | ansible_common.core.xray_multi_policy_fragment_plan(
-             (xp2p_openwrt_policy_observed.stdout | from_json).routing,
+             {
+               'managed': (xp2p_openwrt_policy_observed_managed.stdout | from_json),
+               'runtime': (xp2p_openwrt_policy_observed_runtime.stdout | from_json)
+             },
              xp2p_openwrt_policy_plan.policy_candidates
            ) }}
     xp2p_openwrt_policy_outbounds_changed: >-
-      {{ (xp2p_openwrt_policy_observed.stdout | from_json).outbounds
+      {{ (xp2p_openwrt_policy_observed_outbounds.stdout | from_json)
          != xp2p_openwrt_policy_desired_outbounds }}
