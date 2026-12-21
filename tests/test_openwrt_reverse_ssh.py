@@ -17,6 +17,8 @@ def test_reverse_ssh_role_uses_official_autossh_and_bounded_dbclient():
     assert "while true" not in tasks
     assert "reverse_ssh_hub_lease_helper" in tasks
     assert "openwrt_reverse_ssh_lease_timeout_seconds" in tasks
+    assert "kill -KILL \"$lease_pid\"" in tasks
+    assert "dbclient .* -R" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():

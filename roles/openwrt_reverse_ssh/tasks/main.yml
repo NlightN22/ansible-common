@@ -48,14 +48,38 @@
     cat > "$temporary" <<'EOF'
     #!/bin/sh
     set -eu
+    lease_pid=''
+    deadline_pid=''
+    stop_lease() {
+      [ -z "$deadline_pid" ] || kill "$deadline_pid" 2>/dev/null || true
+      [ -z "$lease_pid" ] || kill "$lease_pid" 2>/dev/null || true
+      [ -z "$deadline_pid" ] || wait "$deadline_pid" 2>/dev/null || true
+      [ -z "$lease_pid" ] || wait "$lease_pid" 2>/dev/null || true
+    }
+    trap stop_lease TERM INT EXIT
     /usr/bin/dbclient -T \
       -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
-      -I '{{ openwrt_reverse_ssh_lease_timeout_seconds }}' \
       -i '{{ openwrt_reverse_ssh_identity_file }}' \
       -p '{{ openwrt_reverse_ssh_server_port }}' \
       '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' \
       '{{ openwrt_reverse_ssh_hub_lease_helper }}' release \
-      '{{ openwrt_reverse_ssh_remote_bind_address }}' '{{ openwrt_reverse_ssh_remote_port }}'
+      '{{ openwrt_reverse_ssh_remote_bind_address }}' '{{ openwrt_reverse_ssh_remote_port }}' &
+    lease_pid=$!
+    (
+      sleep '{{ openwrt_reverse_ssh_lease_timeout_seconds }}'
+      kill "$lease_pid" 2>/dev/null || true
+      sleep 1
+      kill -KILL "$lease_pid" 2>/dev/null || true
+    ) &
+    deadline_pid=$!
+    lease_status=0
+    wait "$lease_pid" || lease_status=$?
+    lease_pid=''
+    kill "$deadline_pid" 2>/dev/null || true
+    wait "$deadline_pid" 2>/dev/null || true
+    deadline_pid=''
+    trap - TERM INT EXIT
+    [ "$lease_status" -eq 0 ] || exit "$lease_status"
     exec /usr/bin/dbclient "$@"
     EOF
     chmod 0755 "$temporary"
@@ -131,9 +155,9 @@
     deadline=$(( $(date +%s) + 30 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
       if pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null \
-        && pgrep -f '[/]usr/bin/dbclient .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null; then
+        && pgrep -f '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:' >/dev/null; then
         pgrep -af '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}'
-        pgrep -af '[/]usr/bin/dbclient .*{{ openwrt_reverse_ssh_remote_port }}'
+        pgrep -af '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
         exit 0
       fi
       sleep 1

@@ -73,8 +73,26 @@ case "$mode" in
     cat > "$adapter" <<EOF
 #!/bin/sh
 set -eu
-/usr/bin/dbclient -T -K 5 -I 15 -i '$identity_file' -p '$hub_port' 'root@$hub' \\
-  '/usr/local/sbin/reverse-ssh-lease' release '127.0.0.1' '$remote_port'
+lease_pid=''
+deadline_pid=''
+stop_lease() {
+  [ -z "\$deadline_pid" ] || kill "\$deadline_pid" 2>/dev/null || true
+  [ -z "\$lease_pid" ] || kill "\$lease_pid" 2>/dev/null || true
+}
+trap stop_lease TERM INT EXIT
+/usr/bin/dbclient -T -K 5 -i '$identity_file' -p '$hub_port' 'root@$hub' \\
+  '/usr/local/sbin/reverse-ssh-lease' release '127.0.0.1' '$remote_port' &
+lease_pid=\$!
+(sleep 15; kill "\$lease_pid" 2>/dev/null || true; sleep 1; kill -KILL "\$lease_pid" 2>/dev/null || true) &
+deadline_pid=\$!
+lease_status=0
+wait "\$lease_pid" || lease_status=\$?
+lease_pid=''
+kill "\$deadline_pid" 2>/dev/null || true
+wait "\$deadline_pid" 2>/dev/null || true
+deadline_pid=''
+trap - TERM INT EXIT
+[ "\$lease_status" -eq 0 ] || exit "\$lease_status"
 exec /usr/bin/dbclient "\$@"
 EOF
     chmod 0755 "$adapter"
