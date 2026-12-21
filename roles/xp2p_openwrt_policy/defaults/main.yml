@@ -7,6 +7,7 @@ xp2p_openwrt_policy_runtime_helper_rule_section: xp2pc_lan_intercept
 xp2p_openwrt_policy_runtime_helper_route_section: xp2pc_lan_intercept_default
 xp2p_openwrt_policy_dat_cache_dir: "{{ playbook_dir }}/.cache/xp2p-policy-dat"
 xp2p_openwrt_policy_dat_force: false
+xp2p_openwrt_policy_dat_transfer_mode: scp
 xp2p_openwrt_policy_scp_extra_args:
   - -O
   - -o
