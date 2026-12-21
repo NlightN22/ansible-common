@@ -53,6 +53,8 @@
     stop_lease() {
       [ -z "$deadline_pid" ] || kill "$deadline_pid" 2>/dev/null || true
       [ -z "$lease_pid" ] || kill "$lease_pid" 2>/dev/null || true
+      [ -z "$lease_pid" ] || sleep 1
+      [ -z "$lease_pid" ] || kill -KILL "$lease_pid" 2>/dev/null || true
       [ -z "$deadline_pid" ] || wait "$deadline_pid" 2>/dev/null || true
       [ -z "$lease_pid" ] || wait "$lease_pid" 2>/dev/null || true
     }
@@ -79,7 +81,9 @@
     wait "$deadline_pid" 2>/dev/null || true
     deadline_pid=''
     trap - TERM INT EXIT
-    [ "$lease_status" -eq 0 ] || exit "$lease_status"
+    if [ "$lease_status" -ne 0 ]; then
+      logger -t '{{ openwrt_reverse_ssh_service_name }}' "lease cleanup failed with status $lease_status; attempting forward"
+    fi
     exec /usr/bin/dbclient "$@"
     EOF
     chmod 0755 "$temporary"

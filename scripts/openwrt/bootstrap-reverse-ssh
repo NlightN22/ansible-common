@@ -78,6 +78,8 @@ deadline_pid=''
 stop_lease() {
   [ -z "\$deadline_pid" ] || kill "\$deadline_pid" 2>/dev/null || true
   [ -z "\$lease_pid" ] || kill "\$lease_pid" 2>/dev/null || true
+  [ -z "\$lease_pid" ] || sleep 1
+  [ -z "\$lease_pid" ] || kill -KILL "\$lease_pid" 2>/dev/null || true
 }
 trap stop_lease TERM INT EXIT
 /usr/bin/dbclient -T -K 5 -i '$identity_file' -p '$hub_port' 'root@$hub' \\
@@ -92,7 +94,9 @@ kill "\$deadline_pid" 2>/dev/null || true
 wait "\$deadline_pid" 2>/dev/null || true
 deadline_pid=''
 trap - TERM INT EXIT
-[ "\$lease_status" -eq 0 ] || exit "\$lease_status"
+if [ "\$lease_status" -ne 0 ]; then
+  logger -t secure-reverse-ssh "lease cleanup failed with status \$lease_status; attempting forward"
+fi
 exec /usr/bin/dbclient "\$@"
 EOF
     chmod 0755 "$adapter"
