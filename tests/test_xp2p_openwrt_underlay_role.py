@@ -20,3 +20,4 @@ def test_underlay_does_not_duplicate_a_rule_when_uci_commit_activates_it():
     assert 'if [ "$uci_changed" = false ]; then' in TASKS
     assert 'while [ "$count" -gt 1 ]; do' in TASKS
     assert 'ip -4 rule del priority' in TASKS
+    assert "'uci_changed=true' in" in TASKS

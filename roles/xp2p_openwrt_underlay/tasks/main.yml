@@ -53,6 +53,7 @@
         changed=true
       done
     fi
+    [ "$uci_changed" = false ] || echo uci_changed=true
     [ "$changed" = false ] || echo changed=true
   loop: "{{ xp2p_openwrt_underlay_endpoints }}"
   loop_control:
@@ -64,8 +65,13 @@
 
 - name: Commit modeled XP2P endpoint underlay rules
   ansible.builtin.raw: uci commit network
-  changed_when: xp2p_openwrt_underlay_apply_results is changed
-  when: xp2p_openwrt_underlay_operation == 'apply'
+  changed_when: true
+  when:
+    - xp2p_openwrt_underlay_operation == 'apply'
+    - >-
+      'uci_changed=true' in
+      (xp2p_openwrt_underlay_apply_results.results | default([])
+       | map(attribute='stdout') | join('\n'))
 
 - name: Verify XP2P endpoint underlay rule and effective route
   ansible.builtin.raw: |
