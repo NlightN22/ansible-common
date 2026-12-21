@@ -33,5 +33,6 @@ def test_policy_role_syncs_verified_xray_assets_before_publication():
 
     assert apply.index("tasks_from: cache") < apply.index("publish-xray-config")
     assert apply.index("tasks_from: sync") < apply.index("publish-xray-config")
+    assert "xp2p_dat_refresh_restart_service: true" in apply
     assert "geoip.dat" in context
     assert "geosite.dat" in context

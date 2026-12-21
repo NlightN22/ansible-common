@@ -22,7 +22,7 @@
     xp2p_dat_refresh_transfer_mode: "{{ xp2p_openwrt_policy_dat_transfer_mode }}"
     xp2p_dat_refresh_transfer_timeout_seconds: "{{ xp2p_openwrt_policy_dat_transfer_timeout_seconds }}"
     xp2p_dat_refresh_scp_extra_args: "{{ xp2p_openwrt_policy_scp_extra_args }}"
-    xp2p_dat_refresh_restart_service: false
+    xp2p_dat_refresh_restart_service: true
   when: xp2p_openwrt_policy_dat_model.dat_files | length > 0
 
 - name: Install the OpenWrt route-control runtime helper
