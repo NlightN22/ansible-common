@@ -51,6 +51,8 @@ def test_route_control_runtime_helper_owns_runtime_mutations():
     assert "replace-xray-outbound)" in ROUTE_CONTROL_TEMPLATE
     assert "replace-xray-policy-outbound)" in ROUTE_CONTROL_TEMPLATE
     assert 'rule_tag="secure-policy-${policy_id}"' in ROUTE_CONTROL_TEMPLATE
+    assert ROUTE_CONTROL_TEMPLATE.count("publish-xray-config)") == 1
+    assert '((.outbounds? | type) == "array")' in ROUTE_CONTROL_TEMPLATE
     assert ".rules |= map(" in ROUTE_CONTROL_TEMPLATE
 
 
