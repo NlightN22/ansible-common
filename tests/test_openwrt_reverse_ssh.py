@@ -16,7 +16,7 @@ def test_reverse_ssh_role_uses_official_autossh_and_bounded_dbclient():
     assert "set_option path '/usr/bin/ssh'" in tasks
     assert "dropbearconvert dropbear openssh" in tasks
     assert "while true" not in tasks
-    assert "[/]usr/bin/ssh .* -R" in tasks
+    assert "[/]usr/bin/ssh[[:space:]].*[-]R[[:space:]]" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():

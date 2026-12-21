@@ -123,9 +123,9 @@
     deadline=$(( $(date +%s) + 30 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
       if pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null \
-        && pgrep -f '[/]usr/bin/ssh .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:' >/dev/null; then
+        && pgrep -f '[/]usr/bin/ssh[[:space:]].*[-]R[[:space:]]{{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:' >/dev/null; then
         pgrep -af '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}'
-        pgrep -af '[/]usr/bin/ssh .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
+        pgrep -af '[/]usr/bin/ssh[[:space:]].*[-]R[[:space:]]{{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
         exit 0
       fi
       sleep 1
