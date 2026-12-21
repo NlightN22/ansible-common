@@ -14,3 +14,6 @@ openwrt_reverse_ssh_supervisor: procd
 openwrt_reverse_ssh_session_lifetime_seconds: 43200
 openwrt_reverse_ssh_session_jitter_seconds: 3600
 openwrt_reverse_ssh_reconnect_delay_seconds: 5
+openwrt_reverse_ssh_hub_lease_helper: /usr/local/sbin/reverse-ssh-lease
+openwrt_reverse_ssh_startup_grace_seconds: 3
+openwrt_reverse_ssh_state_file: /var/run/secure-reverse-ssh.state

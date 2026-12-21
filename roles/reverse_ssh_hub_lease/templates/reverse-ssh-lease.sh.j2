@@ -1,0 +1,42 @@
+#!/bin/sh
+set -eu
+
+action="${1:-}"
+bind_address="${2:-}"
+port="${3:-}"
+
+[ "$action" = release ] || { echo "usage: $0 release BIND_ADDRESS PORT" >&2; exit 64; }
+case "$bind_address:$port" in
+{% for listener in reverse_ssh_hub_lease_allowed_listeners %}
+  '{{ listener.remote_bind_address }}:{{ listener.remote_port }}') ;;
+{% endfor %}
+  *) echo "listener is not authorized: $bind_address:$port" >&2; exit 65 ;;
+esac
+
+listener="$(ss -H -ltnp "sport = :$port" 2>/dev/null || true)"
+[ -n "$listener" ] || exit 0
+printf '%s\n' "$listener" | awk -v address="$bind_address:$port" '$4 != address { exit 1 }' || {
+  echo "refusing non-matching listener for $bind_address:$port" >&2
+  exit 66
+}
+
+pids="$(printf '%s\n' "$listener" | sed -n 's/.*pid=\([0-9][0-9]*\).*/\1/p' | sort -u)"
+[ -n "$pids" ] || { echo "cannot identify listener owner for $bind_address:$port" >&2; exit 67; }
+for pid in $pids; do
+  comm="$(cat "/proc/$pid/comm" 2>/dev/null || true)"
+  case "$comm" in sshd|sshd-session) ;; *) echo "refusing owner $pid ($comm)" >&2; exit 68 ;; esac
+done
+
+kill $pids
+remaining='{{ reverse_ssh_hub_lease_termination_timeout_seconds }}'
+while [ "$remaining" -gt 0 ] && ss -H -ltn "sport = :$port" 2>/dev/null | grep -q .; do
+  sleep 1
+  remaining=$((remaining - 1))
+done
+if ss -H -ltn "sport = :$port" 2>/dev/null | grep -q .; then
+  kill -KILL $pids 2>/dev/null || true
+fi
+ss -H -ltn "sport = :$port" 2>/dev/null | grep -q . && {
+  echo "listener still occupied: $bind_address:$port" >&2
+  exit 69
+}

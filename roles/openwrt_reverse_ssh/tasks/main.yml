@@ -8,6 +8,7 @@
       - openwrt_reverse_ssh_target_port | int > 0
       - openwrt_reverse_ssh_session_lifetime_seconds | int > 0
       - openwrt_reverse_ssh_session_jitter_seconds | int >= 0
+      - openwrt_reverse_ssh_startup_grace_seconds | int > 0
       - openwrt_reverse_ssh_supervisor == 'procd'
     fail_msg: "Reverse SSH requires valid endpoints and the audited procd supervisor."
 
@@ -37,6 +38,7 @@
     child=''
     timer=''
     stop() {
+      printf 'stopping\n' > '{{ openwrt_reverse_ssh_state_file }}'
       [ -z "$timer" ] || kill "$timer" 2>/dev/null || true
       [ -z "$child" ] || kill "$child" 2>/dev/null || true
       [ -z "$timer" ] || wait "$timer" 2>/dev/null || true
@@ -44,31 +46,49 @@
       exit 0
     }
     trap stop TERM INT
-    while true; do
-      random_value="$(od -An -N4 -tu4 /dev/urandom 2>/dev/null | tr -d ' ')"
-      [ -n "$random_value" ] || random_value="$(date +%s)"
-      jitter='{{ openwrt_reverse_ssh_session_jitter_seconds }}'
-      if [ "$jitter" -gt 0 ]; then
-        lifetime=$(({{ openwrt_reverse_ssh_session_lifetime_seconds }} + random_value % (jitter + 1)))
-      else
-        lifetime='{{ openwrt_reverse_ssh_session_lifetime_seconds }}'
-      fi
-      /usr/bin/dbclient -N -T -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
-        -i '{{ openwrt_reverse_ssh_identity_file }}' \
-        -o 'ExitOnForwardFailure=yes' \
-        -p '{{ openwrt_reverse_ssh_server_port }}' \
-        -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}' \
-        '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' &
-      child=$!
-      (sleep "$lifetime"; kill "$child" 2>/dev/null || true) &
-      timer=$!
+    printf 'releasing\n' > '{{ openwrt_reverse_ssh_state_file }}'
+    if ! /usr/bin/dbclient -T \
+      -i '{{ openwrt_reverse_ssh_identity_file }}' \
+      -p '{{ openwrt_reverse_ssh_server_port }}' \
+      '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' \
+      '{{ openwrt_reverse_ssh_hub_lease_helper }}' release \
+      '{{ openwrt_reverse_ssh_remote_bind_address }}' '{{ openwrt_reverse_ssh_remote_port }}'; then
+      printf 'lease-error\n' > '{{ openwrt_reverse_ssh_state_file }}'
+      exit 1
+    fi
+    random_value="$(od -An -N4 -tu4 /dev/urandom 2>/dev/null | tr -d ' ')"
+    [ -n "$random_value" ] || random_value="$(date +%s)"
+    jitter='{{ openwrt_reverse_ssh_session_jitter_seconds }}'
+    if [ "$jitter" -gt 0 ]; then
+      lifetime=$(({{ openwrt_reverse_ssh_session_lifetime_seconds }} + random_value % (jitter + 1)))
+    else
+      lifetime='{{ openwrt_reverse_ssh_session_lifetime_seconds }}'
+    fi
+    /usr/bin/dbclient -N -T -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
+      -i '{{ openwrt_reverse_ssh_identity_file }}' \
+      -o 'ExitOnForwardFailure=yes' \
+      -p '{{ openwrt_reverse_ssh_server_port }}' \
+      -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}' \
+      '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' &
+    child=$!
+    sleep '{{ openwrt_reverse_ssh_startup_grace_seconds }}'
+    if ! kill -0 "$child" 2>/dev/null; then
       wait "$child" 2>/dev/null || true
       child=''
-      kill "$timer" 2>/dev/null || true
-      wait "$timer" 2>/dev/null || true
-      timer=''
-      sleep '{{ openwrt_reverse_ssh_reconnect_delay_seconds }}'
-    done
+      printf 'forward-error\n' > '{{ openwrt_reverse_ssh_state_file }}'
+      exit 1
+    fi
+    printf 'connected %s\n' "$child" > '{{ openwrt_reverse_ssh_state_file }}'
+    (sleep "$lifetime"; kill "$child" 2>/dev/null || true) &
+    timer=$!
+    child_status=0
+    wait "$child" || child_status=$?
+    child=''
+    kill "$timer" 2>/dev/null || true
+    wait "$timer" 2>/dev/null || true
+    timer=''
+    printf 'disconnected %s\n' "$child_status" > '{{ openwrt_reverse_ssh_state_file }}'
+    exit "$child_status"
     EOF
     chmod 0755 "$temporary"
     if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
@@ -99,6 +119,10 @@
       procd_set_param stdout 1
       procd_set_param stderr 1
       procd_close_instance
+    }
+    status_service() {
+      set -- $(cat '{{ openwrt_reverse_ssh_state_file }}' 2>/dev/null || true)
+      [ "${1:-}" = connected ] && [ -n "${2:-}" ] && kill -0 "$2" 2>/dev/null
     }
     EOF
     chmod 0755 "$temporary"
@@ -155,4 +179,7 @@
   ansible.builtin.raw: |
     pgrep -af '^/bin/sh /usr/libexec/{{ openwrt_reverse_ssh_service_name }}$'
     pgrep -af '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
+    set -- $(cat '{{ openwrt_reverse_ssh_state_file }}')
+    [ "$1" = connected ]
+    kill -0 "$2"
   changed_when: false

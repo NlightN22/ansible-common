@@ -16,6 +16,10 @@ def test_reverse_ssh_role_uses_procd_lifecycle_and_unlimited_respawn():
     assert "session_lifetime_seconds" in tasks
     assert "/dev/urandom" in tasks
     assert "kill -HUP 1" not in tasks
+    assert "reverse_ssh_hub_lease_helper" in tasks
+    assert "lease-error" in tasks
+    assert "forward-error" in tasks
+    assert "status_service()" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():
@@ -23,3 +27,12 @@ def test_reverse_ssh_role_does_not_mutate_network_or_firewall():
 
     forbidden = ("uci commit network", "uci commit firewall", "/etc/init.d/network", "/etc/init.d/firewall")
     assert not any(command in tasks for command in forbidden)
+
+
+def test_reverse_ssh_hub_lease_is_allowlisted_and_owner_checked():
+    helper = (ROOT / "roles/reverse_ssh_hub_lease/templates/reverse-ssh-lease.sh.j2").read_text()
+
+    assert "listener is not authorized" in helper
+    assert "sshd-session" in helper
+    assert "refusing owner" in helper
+    assert "kill -KILL" in helper
