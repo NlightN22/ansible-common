@@ -186,6 +186,40 @@ class XP2PModelTests(unittest.TestCase):
         with self.assertRaisesRegex(Exception, "must define tunnel"):
             self.module.architecture_xp2p_view(model, "relay-a", "edge-b")
 
+    def test_three_x_ui_xhttp_endpoint_uses_address_as_link_host(self) -> None:
+        architecture_model = {
+            "networks": {
+                "overlay-x": {
+                    "id": "overlay-x",
+                    "type": "xray_overlay",
+                    "hub": "hub.example.test",
+                    "source": {
+                        "id": "overlay-x",
+                        "panel": {"protocol": "vless"},
+                        "endpoint": {
+                            "host": "hub.example.test",
+                            "address": "192.0.2.10",
+                            "port": 443,
+                            "sni": "hub.example.test",
+                            "profile": "vless-xhttp-tls",
+                            "xhttp": {"path": "/secret", "host": "hub.example.test", "mode": "stream-one"},
+                        },
+                    },
+                    "peers": {"edge-a": {"host": "edge-a", "email": "edge-a", "password": "uuid-a"}},
+                },
+            },
+        }
+
+        intent = self.module.xp2p_client_endpoint_intents(architecture_model, "edge-a")[0]
+
+        self.assertEqual(intent["tag"], "proxy-192-0-2-10")
+        self.assertEqual(intent["host"], "192.0.2.10")
+        self.assertEqual(intent["server_name"], "hub.example.test")
+        self.assertEqual(intent["xhttp"]["path"], "/secret")
+        link = self.module.xp2p_client_endpoint_link(intent)
+        self.assertTrue(link.startswith("vless://uuid-a@192.0.2.10:443?"))
+        self.assertIn("sni=hub.example.test", link)
+
     def test_client_endpoint_intents_include_xp2p_and_three_x_ui_sources(self) -> None:
         architecture_model = {
             "networks": {

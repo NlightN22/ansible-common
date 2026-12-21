@@ -232,8 +232,17 @@ def _endpoint_intent_from_xray_overlay(network_id: str, network: dict[str, Any],
     # retained separately for modeled underlay routing.
     host = host_name or address
     protocol = panel.get("protocol") or network.get("protocol") or source.get("protocol") or "trojan"
+    profile = endpoint.get("profile") or panel.get("profile") or ("trojan-tls" if protocol == "trojan" else "vless-tls-vision")
+    xhttp = endpoint.get("xhttp")
+    if profile == "vless-xhttp-tls":
+        # XP2P installs XHTTP endpoints from a link and derives the outbound
+        # tag from the link host, so a second endpoint on the same hub uses
+        # the numeric address as link host; SNI and HTTP host stay on DNS.
+        host = endpoint.get("link_host") or address
+        if not isinstance(xhttp, dict):
+            raise AnsibleFilterError(f"three_x_ui {network_id}: vless-xhttp-tls requires endpoint.xhttp")
     return {
-        "tag": network.get("outbound_tag") or source.get("outbound_tag") or _endpoint_tag(host_name),
+        "tag": network.get("outbound_tag") or source.get("outbound_tag") or _endpoint_tag(host),
         "host": host,
         "address": address,
         "port": endpoint.get("port"),
@@ -242,8 +251,11 @@ def _endpoint_intent_from_xray_overlay(network_id: str, network: dict[str, Any],
         "user": client.get("user") or client.get("email") or client.get("id") or client.get("host"),
         "password": client.get("password"),
         "mode": client.get("mode") or "proxy",
-        "profile": endpoint.get("profile") or panel.get("profile") or ("trojan-tls" if protocol == "trojan" else "vless-tls-vision"),
+        "profile": profile,
         "protocol": protocol,
+        "transport": "xhttp" if profile == "vless-xhttp-tls" else (endpoint.get("type") or "tcp"),
+        "security": endpoint.get("security") or "tls",
+        "xhttp": deepcopy(xhttp) if isinstance(xhttp, dict) else None,
         "source": f"three_x_ui:{network_id}",
         "state": client.get("state", "present"),
         "heartbeat_mode": endpoint.get("heartbeat_mode") or network.get("heartbeat_mode") or source.get("heartbeat_mode") or "auto",
