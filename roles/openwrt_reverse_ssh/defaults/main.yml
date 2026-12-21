@@ -17,3 +17,7 @@ openwrt_reverse_ssh_reconnect_delay_seconds: 5
 openwrt_reverse_ssh_hub_lease_helper: /usr/local/sbin/reverse-ssh-lease
 openwrt_reverse_ssh_startup_grace_seconds: 3
 openwrt_reverse_ssh_state_file: /var/run/secure-reverse-ssh.state
+openwrt_reverse_ssh_autossh_section: secure_reverse_ssh
+openwrt_reverse_ssh_autossh_poll_seconds: 30
+openwrt_reverse_ssh_idle_timeout_seconds: 90
+openwrt_reverse_ssh_lease_timeout_seconds: 15

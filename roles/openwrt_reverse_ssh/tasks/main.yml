@@ -6,13 +6,12 @@
       - openwrt_reverse_ssh_server_port | int > 0
       - openwrt_reverse_ssh_remote_port | int > 0
       - openwrt_reverse_ssh_target_port | int > 0
-      - openwrt_reverse_ssh_session_lifetime_seconds | int > 0
-      - openwrt_reverse_ssh_session_jitter_seconds | int >= 0
-      - openwrt_reverse_ssh_startup_grace_seconds | int > 0
-      - openwrt_reverse_ssh_supervisor == 'procd'
-    fail_msg: "Reverse SSH requires valid endpoints and the audited procd supervisor."
+      - openwrt_reverse_ssh_keepalive_seconds | int > 0
+      - openwrt_reverse_ssh_idle_timeout_seconds | int > openwrt_reverse_ssh_keepalive_seconds | int
+      - openwrt_reverse_ssh_lease_timeout_seconds | int > 0
+    fail_msg: "Reverse SSH requires valid endpoints and bounded keepalive timeouts."
 
-- name: Verify reverse SSH prerequisites
+- name: Verify reverse SSH identity and host trust
   ansible.builtin.raw: |
     set -eu
     command -v dbclient >/dev/null
@@ -27,68 +26,37 @@
     dbclient -o help 2>&1 | grep -q 'ExitOnForwardFailure'
   changed_when: false
 
-- name: Deploy reverse SSH lifecycle runner
+- name: Check autossh package
+  ansible.builtin.raw: opkg list-installed autossh | grep -q '^autossh - '
+  register: openwrt_reverse_ssh_autossh_installed
+  changed_when: false
+  failed_when: false
+
+- name: Install official OpenWrt autossh package
   ansible.builtin.raw: |
     set -eu
-    target='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}'
+    opkg update
+    opkg install autossh
+  when: openwrt_reverse_ssh_autossh_installed.rc != 0
+  changed_when: true
+
+- name: Deploy bounded lease-aware SSH adapter
+  ansible.builtin.raw: |
+    set -eu
+    target='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}-ssh'
     temporary="${target}.ansible.$$"
     cat > "$temporary" <<'EOF'
     #!/bin/sh
-    set -u
-    child=''
-    timer=''
-    stop() {
-      printf 'stopping\n' > '{{ openwrt_reverse_ssh_state_file }}'
-      [ -z "$timer" ] || kill "$timer" 2>/dev/null || true
-      [ -z "$child" ] || kill "$child" 2>/dev/null || true
-      [ -z "$timer" ] || wait "$timer" 2>/dev/null || true
-      [ -z "$child" ] || wait "$child" 2>/dev/null || true
-      exit 0
-    }
-    trap stop TERM INT
-    printf 'releasing\n' > '{{ openwrt_reverse_ssh_state_file }}'
-    if ! /usr/bin/dbclient -T \
+    set -eu
+    /usr/bin/dbclient -T \
+      -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
+      -I '{{ openwrt_reverse_ssh_lease_timeout_seconds }}' \
       -i '{{ openwrt_reverse_ssh_identity_file }}' \
       -p '{{ openwrt_reverse_ssh_server_port }}' \
       '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' \
       '{{ openwrt_reverse_ssh_hub_lease_helper }}' release \
-      '{{ openwrt_reverse_ssh_remote_bind_address }}' '{{ openwrt_reverse_ssh_remote_port }}'; then
-      printf 'lease-error\n' > '{{ openwrt_reverse_ssh_state_file }}'
-      exit 1
-    fi
-    random_value="$(od -An -N4 -tu4 /dev/urandom 2>/dev/null | tr -d ' ')"
-    [ -n "$random_value" ] || random_value="$(date +%s)"
-    jitter='{{ openwrt_reverse_ssh_session_jitter_seconds }}'
-    if [ "$jitter" -gt 0 ]; then
-      lifetime=$(({{ openwrt_reverse_ssh_session_lifetime_seconds }} + random_value % (jitter + 1)))
-    else
-      lifetime='{{ openwrt_reverse_ssh_session_lifetime_seconds }}'
-    fi
-    /usr/bin/dbclient -N -T -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
-      -i '{{ openwrt_reverse_ssh_identity_file }}' \
-      -o 'ExitOnForwardFailure=yes' \
-      -p '{{ openwrt_reverse_ssh_server_port }}' \
-      -R '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}:{{ openwrt_reverse_ssh_target_host }}:{{ openwrt_reverse_ssh_target_port }}' \
-      '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' &
-    child=$!
-    sleep '{{ openwrt_reverse_ssh_startup_grace_seconds }}'
-    if ! kill -0 "$child" 2>/dev/null; then
-      wait "$child" 2>/dev/null || true
-      child=''
-      printf 'forward-error\n' > '{{ openwrt_reverse_ssh_state_file }}'
-      exit 1
-    fi
-    printf 'connected %s\n' "$child" > '{{ openwrt_reverse_ssh_state_file }}'
-    (sleep "$lifetime"; kill "$child" 2>/dev/null || true) &
-    timer=$!
-    child_status=0
-    wait "$child" || child_status=$?
-    child=''
-    kill "$timer" 2>/dev/null || true
-    wait "$timer" 2>/dev/null || true
-    timer=''
-    printf 'disconnected %s\n' "$child_status" > '{{ openwrt_reverse_ssh_state_file }}'
-    exit "$child_status"
+      '{{ openwrt_reverse_ssh_remote_bind_address }}' '{{ openwrt_reverse_ssh_remote_port }}'
+    exec /usr/bin/dbclient "$@"
     EOF
     chmod 0755 "$temporary"
     if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
@@ -98,88 +66,95 @@
       mv "$temporary" "$target"
       echo changed
     fi
-  register: openwrt_reverse_ssh_runner_deploy
-  changed_when: openwrt_reverse_ssh_runner_deploy.stdout | trim == 'changed'
+  register: openwrt_reverse_ssh_adapter_deploy
+  changed_when: openwrt_reverse_ssh_adapter_deploy.stdout | trim == 'changed'
 
-- name: Deploy reverse SSH procd service
+- name: Reconcile autossh UCI instance
   ansible.builtin.raw: |
     set -eu
-    target='/etc/init.d/{{ openwrt_reverse_ssh_service_name }}'
-    temporary="${target}.ansible.$$"
-    cat > "$temporary" <<'EOF'
-    #!/bin/sh /etc/rc.common
-    USE_PROCD=1
-    START=95
-    STOP=10
-    start_service() {
-      procd_open_instance
-      procd_set_param command /usr/libexec/{{ openwrt_reverse_ssh_service_name }}
-      procd_set_param env HOME=/root
-      procd_set_param respawn 3600 5 0
-      procd_set_param stdout 1
-      procd_set_param stderr 1
-      procd_close_instance
+    section='{{ openwrt_reverse_ssh_autossh_section }}'
+    changed=false
+    set_option() {
+      option="$1"
+      value="$2"
+      current="$(uci -q get "autossh.${section}.${option}" || true)"
+      if [ "$current" != "$value" ]; then
+        uci set "autossh.${section}.${option}=$value"
+        changed=true
+      fi
     }
-    status_service() {
-      set -- $(cat '{{ openwrt_reverse_ssh_state_file }}' 2>/dev/null || true)
-      [ "${1:-}" = connected ] && [ -n "${2:-}" ] && kill -0 "$2" 2>/dev/null
-    }
-    EOF
-    chmod 0755 "$temporary"
-    if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
-      rm -f "$temporary"
+    if [ "$(uci -q get "autossh.${section}" || true)" != autossh ]; then
+      uci -q delete "autossh.${section}" || true
+      uci set "autossh.${section}=autossh"
+      changed=true
+    fi
+    set_option enabled 1
+    set_option localhost '{{ openwrt_reverse_ssh_target_host }}'
+    set_option localport '{{ openwrt_reverse_ssh_target_port }}'
+    set_option remoteport '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}'
+    set_option monitorport 0
+    set_option poll '{{ openwrt_reverse_ssh_autossh_poll_seconds }}'
+    set_option gatetime 0
+    set_option path '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}-ssh'
+    set_option ssh "-N -T -K {{ openwrt_reverse_ssh_keepalive_seconds }} -I {{ openwrt_reverse_ssh_idle_timeout_seconds }} -i {{ openwrt_reverse_ssh_identity_file }} -o ExitOnForwardFailure=yes -p {{ openwrt_reverse_ssh_server_port }} {{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}"
+    if [ "$changed" = true ]; then
+      uci commit autossh
+      echo changed
+    else
+      echo unchanged
+    fi
+  register: openwrt_reverse_ssh_autossh_config
+  changed_when: openwrt_reverse_ssh_autossh_config.stdout | trim == 'changed'
+
+- name: Enable official autossh service
+  ansible.builtin.raw: |
+    if /etc/init.d/autossh enabled; then echo unchanged; else /etc/init.d/autossh enable; echo changed; fi
+  register: openwrt_reverse_ssh_autossh_enable
+  changed_when: openwrt_reverse_ssh_autossh_enable.stdout | trim == 'changed'
+
+- name: Start or reconcile autossh service
+  ansible.builtin.raw: |
+    if [ '{{ (openwrt_reverse_ssh_adapter_deploy.changed or openwrt_reverse_ssh_autossh_config.changed) | bool | lower }}' = true ]; then
+      /etc/init.d/autossh restart
+      echo changed
+    elif pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null; then
       echo unchanged
     else
-      mv "$temporary" "$target"
+      /etc/init.d/autossh start
       echo changed
     fi
-  register: openwrt_reverse_ssh_service_deploy
-  changed_when: openwrt_reverse_ssh_service_deploy.stdout | trim == 'changed'
+  register: openwrt_reverse_ssh_autossh_reconcile
+  changed_when: openwrt_reverse_ssh_autossh_reconcile.stdout | trim == 'changed'
 
-- name: Remove legacy inittab registration without reloading PID 1
+- name: Verify autossh and reverse forwarding process
   ansible.builtin.raw: |
-    set -eu
-    temporary="/etc/inittab.ansible.$$"
-    awk -v runner='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}' 'index($0, runner) == 0 { print }' /etc/inittab > "$temporary"
-    if cmp -s "$temporary" /etc/inittab; then
-      rm -f "$temporary"
-      echo unchanged
-    else
-      cp -a /etc/inittab '/etc/inittab.before-{{ openwrt_reverse_ssh_service_name }}-cleanup'
-      mv "$temporary" /etc/inittab
-      echo changed
-    fi
-  register: openwrt_reverse_ssh_inittab_cleanup
-  changed_when: openwrt_reverse_ssh_inittab_cleanup.stdout | trim == 'changed'
-
-- name: Enable reverse SSH service at boot
-  ansible.builtin.raw: |
-    service='/etc/init.d/{{ openwrt_reverse_ssh_service_name }}'
-    if "$service" enabled; then echo unchanged; else "$service" enable; echo changed; fi
-  register: openwrt_reverse_ssh_service_enable
-  changed_when: openwrt_reverse_ssh_service_enable.stdout | trim == 'changed'
-
-- name: Reconcile reverse SSH service without flapping unchanged sessions
-  ansible.builtin.raw: |
-    set -eu
-    service='/etc/init.d/{{ openwrt_reverse_ssh_service_name }}'
-    if [ '{{ (openwrt_reverse_ssh_runner_deploy.changed or openwrt_reverse_ssh_service_deploy.changed) | bool | lower }}' = true ]; then
-      "$service" restart
-      echo changed
-    elif pgrep -f '^/bin/sh /usr/libexec/{{ openwrt_reverse_ssh_service_name }}$' >/dev/null; then
-      echo unchanged
-    else
-      "$service" start
-      echo changed
-    fi
-  register: openwrt_reverse_ssh_service_reconcile
-  changed_when: openwrt_reverse_ssh_service_reconcile.stdout | trim == 'changed'
-
-- name: Verify reverse SSH processes
-  ansible.builtin.raw: |
-    pgrep -af '^/bin/sh /usr/libexec/{{ openwrt_reverse_ssh_service_name }}$'
-    pgrep -af '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
-    set -- $(cat '{{ openwrt_reverse_ssh_state_file }}')
-    [ "$1" = connected ]
-    kill -0 "$2"
+    deadline=$(( $(date +%s) + 30 ))
+    while [ "$(date +%s)" -lt "$deadline" ]; do
+      if pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null \
+        && pgrep -f '[/]usr/bin/dbclient .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null; then
+        pgrep -af '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}'
+        pgrep -af '[/]usr/bin/dbclient .*{{ openwrt_reverse_ssh_remote_port }}'
+        exit 0
+      fi
+      sleep 1
+    done
+    exit 1
   changed_when: false
+
+- name: Disable and remove legacy reverse SSH runner after autossh is healthy
+  ansible.builtin.raw: |
+    changed=false
+    legacy='/etc/init.d/{{ openwrt_reverse_ssh_service_name }}'
+    if [ -x "$legacy" ]; then
+      "$legacy" disable 2>/dev/null || true
+      "$legacy" stop 2>/dev/null || true
+      rm -f "$legacy"
+      changed=true
+    fi
+    if [ -f '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}' ]; then
+      rm -f '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}'
+      changed=true
+    fi
+    [ "$changed" = false ] && echo unchanged || echo changed
+  register: openwrt_reverse_ssh_legacy_cleanup
+  changed_when: openwrt_reverse_ssh_legacy_cleanup.stdout | trim == 'changed'

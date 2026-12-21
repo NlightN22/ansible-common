@@ -40,33 +40,17 @@ known_host="$hub"
 [ "$hub_port" = 22 ] || known_host="[$hub]:$hub_port"
 known_hosts='/root/.ssh/known_hosts'
 authorized_keys='/etc/dropbear/authorized_keys'
-pid_file="/var/run/reverse-ssh-bootstrap-${remote_port}.pid"
-log_file="/tmp/reverse-ssh-bootstrap-${remote_port}.log"
+service_section="secure_reverse_ssh_${remote_port}"
+adapter='/usr/libexec/secure-reverse-ssh-ssh'
 
 public_key() {
   dropbearkey -y -f "$identity_file" 2>/dev/null | awk '/^ssh-/{print; exit}'
 }
 
-run_loop() {
-  while true; do
-    dbclient -N -T -K 30 \
-      -i "$identity_file" \
-      -o ExitOnForwardFailure=yes \
-      -p "$hub_port" \
-      -R "127.0.0.1:${remote_port}:127.0.0.1:${target_port}" \
-      "root@$hub" >>"$log_file" 2>&1 || true
-    sleep 5
-  done
-}
-
 case "$mode" in
-  loop)
-    run_loop
-    ;;
   start)
     command -v dbclient >/dev/null
     command -v dropbearkey >/dev/null
-    command -v start-stop-daemon >/dev/null
     test -r "$identity_file"
 
     mkdir -p /root/.ssh /etc/dropbear
@@ -80,27 +64,41 @@ case "$mode" in
     router_key="$(public_key)"
     [ -n "$router_key" ]
 
-    if [ -f "$pid_file" ] && kill -0 "$(cat "$pid_file")" 2>/dev/null; then
-      state='already-running'
-    else
-      rm -f "$pid_file"
-      : > "$log_file"
-      start-stop-daemon -S -b -m -p "$pid_file" -x "$0" -- loop \
-        --hub "$hub" \
-        --hub-port "$hub_port" \
-        --hub-key "$hub_key" \
-        --controller-key "$controller_key" \
-        --remote-port "$remote_port" \
-        --identity-file "$identity_file" \
-        --target-port "$target_port"
-      state='started'
+    if ! opkg list-installed autossh | grep -q '^autossh - '; then
+      opkg update
+      opkg install autossh
     fi
 
-    echo "BOOTSTRAP_STATE=$state"
+    mkdir -p /usr/libexec
+    cat > "$adapter" <<EOF
+#!/bin/sh
+set -eu
+/usr/bin/dbclient -T -K 5 -I 15 -i '$identity_file' -p '$hub_port' 'root@$hub' \\
+  '/usr/local/sbin/reverse-ssh-lease' release '127.0.0.1' '$remote_port'
+exec /usr/bin/dbclient "\$@"
+EOF
+    chmod 0755 "$adapter"
+
+    uci -q delete "autossh.$service_section" || true
+    uci set "autossh.$service_section=autossh"
+    uci set "autossh.$service_section.enabled=1"
+    uci set "autossh.$service_section.localhost=127.0.0.1"
+    uci set "autossh.$service_section.localport=$target_port"
+    uci set "autossh.$service_section.remoteport=127.0.0.1:$remote_port"
+    uci set "autossh.$service_section.monitorport=0"
+    uci set "autossh.$service_section.poll=30"
+    uci set "autossh.$service_section.gatetime=0"
+    uci set "autossh.$service_section.path=$adapter"
+    uci set "autossh.$service_section.ssh=-N -T -K 30 -I 90 -i $identity_file -o ExitOnForwardFailure=yes -p $hub_port root@$hub"
+    uci commit autossh
+    /etc/init.d/autossh enable
+    /etc/init.d/autossh restart
+
+    echo "BOOTSTRAP_STATE=autossh-configured"
     echo "ROUTER_PUBLIC_KEY=$router_key"
     echo "REMOTE_LISTENER=127.0.0.1:$remote_port"
-    echo "PID_FILE=$pid_file"
-    echo "LOG_FILE=$log_file"
+    echo "SERVICE=autossh"
+    echo "UCI_SECTION=$service_section"
     ;;
   *)
     usage

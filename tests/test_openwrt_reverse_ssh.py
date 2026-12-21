@@ -4,22 +4,19 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 
 
-def test_reverse_ssh_role_uses_procd_lifecycle_and_unlimited_respawn():
+def test_reverse_ssh_role_uses_official_autossh_and_bounded_dbclient():
     tasks = (ROOT / "roles/openwrt_reverse_ssh/tasks/main.yml").read_text()
 
-    assert "USE_PROCD=1" in tasks
-    assert "procd_set_param respawn 3600 5 0" in tasks
-    assert "-N -T" in tasks
-    assert "procd_set_param env HOME=/root" in tasks
+    assert "opkg install autossh" in tasks
+    assert "/etc/init.d/autossh enable" in tasks
+    assert "set_option monitorport 0" in tasks
+    assert "-N -T -K" in tasks
+    assert "-I {{ openwrt_reverse_ssh_idle_timeout_seconds }}" in tasks
     assert "ExitOnForwardFailure=yes" in tasks
-    assert "restart" in tasks
-    assert "session_lifetime_seconds" in tasks
-    assert "/dev/urandom" in tasks
-    assert "kill -HUP 1" not in tasks
+    assert "exec /usr/bin/dbclient" in tasks
+    assert "while true" not in tasks
     assert "reverse_ssh_hub_lease_helper" in tasks
-    assert "lease-error" in tasks
-    assert "forward-error" in tasks
-    assert "status_service()" in tasks
+    assert "openwrt_reverse_ssh_lease_timeout_seconds" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():
@@ -44,3 +41,13 @@ def test_reverse_ssh_hub_lease_is_allowlisted_and_owner_checked():
     assert "permitlisten" in tasks
     assert "permitopen" in tasks
     assert "no_log: true" in tasks
+
+
+def test_reverse_ssh_bootstrap_uses_official_autossh():
+    script = (ROOT / "scripts/openwrt/bootstrap-reverse-ssh").read_text()
+
+    assert "opkg install autossh" in script
+    assert "/etc/init.d/autossh enable" in script
+    assert "monitorport=0" in script
+    assert "while true" not in script
+    assert "start-stop-daemon" not in script
