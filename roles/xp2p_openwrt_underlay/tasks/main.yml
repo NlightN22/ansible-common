@@ -11,7 +11,7 @@
 - name: Audit reserved XP2P endpoint underlay priorities
   ansible.builtin.raw: |
     set -eu
-    priority='{{ xp2p_openwrt_underlay_priority_start | int + underlay_index }}'
+    priority='{{ item.priority | default(xp2p_openwrt_underlay_priority_start | int + underlay_index) }}'
     destination='{{ item.address }}/32'
     live_destination='{{ item.address }}'
     existing="$(ip -4 rule show priority "$priority" 2>/dev/null || true)"
@@ -29,7 +29,7 @@
   ansible.builtin.raw: |
     set -eu
     section='xp2p_underlay_{{ item.id | regex_replace('[^a-zA-Z0-9_]', '_') }}'
-    priority='{{ xp2p_openwrt_underlay_priority_start | int + underlay_index }}'
+    priority='{{ item.priority | default(xp2p_openwrt_underlay_priority_start | int + underlay_index) }}'
     destination='{{ item.address }}/32'
     live_destination='{{ item.address }}'
     changed=false
@@ -58,7 +58,7 @@
 - name: Verify XP2P endpoint underlay rule and effective route
   ansible.builtin.raw: |
     set -eu
-    priority='{{ xp2p_openwrt_underlay_priority_start | int + underlay_index }}'
+    priority='{{ item.priority | default(xp2p_openwrt_underlay_priority_start | int + underlay_index) }}'
     destination='{{ item.address }}/32'
     live_destination='{{ item.address }}'
     ip -4 rule show priority "$priority" | grep -F "to $live_destination lookup {{ xp2p_openwrt_underlay_lookup_table }}" >/dev/null

@@ -112,7 +112,10 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
                 raise AnsibleFilterError(f"transport endpoint address is invalid: {address}") from exc
             if address not in endpoint_ips:
                 endpoint_ips.append(address)
-                underlay_endpoints.append({"id": transport_id, "address": address})
+                underlay = {"id": transport_id, "address": address}
+                if endpoint.get("underlay_priority") is not None:
+                    underlay["priority"] = int(endpoint["underlay_priority"])
+                underlay_endpoints.append(underlay)
 
     direct_cidrs = list(source.get("direct_cidrs", []))
     if not all(isinstance(item, str) and item for item in direct_cidrs):

@@ -70,6 +70,13 @@ def test_plan_requires_explicit_direct_terminal_fallback():
         MODULE.xp2p_policy_plan(value, TRANSPORTS)
 
 
+def test_plan_preserves_explicit_underlay_priority():
+    transports = [dict(item) for item in TRANSPORTS]
+    transports[0] = {**transports[0], "endpoint": {"address": "192.0.2.10", "underlay_priority": 97}}
+    plan = MODULE.xp2p_policy_plan(model(), transports)
+    assert plan["underlay_endpoints"][0]["priority"] == 97
+
+
 def test_plan_rejects_unknown_transport():
     value = model()
     value["traffic_policies"][0]["candidates"] = ["missing", "wan_direct"]
