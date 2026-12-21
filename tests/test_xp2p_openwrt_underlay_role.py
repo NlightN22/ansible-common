@@ -14,3 +14,9 @@ def test_underlay_is_persistent_and_uses_targeted_live_rules():
 
 def test_underlay_refuses_unrelated_priority_owners():
     assert "is owned by an unrelated rule" in TASKS
+
+
+def test_underlay_does_not_duplicate_a_rule_when_uci_commit_activates_it():
+    assert 'if [ "$uci_changed" = false ]; then' in TASKS
+    assert 'while [ "$count" -gt 1 ]; do' in TASKS
+    assert 'ip -4 rule del priority' in TASKS

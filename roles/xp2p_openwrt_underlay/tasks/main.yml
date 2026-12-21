@@ -33,13 +33,25 @@
     destination='{{ item.address }}/32'
     live_destination='{{ item.address }}'
     changed=false
-    [ "$(uci -q get "network.${section}")" = rule ] || { uci set "network.${section}=rule"; changed=true; }
-    [ "$(uci -q get "network.${section}.dest")" = "$destination" ] || { uci set "network.${section}.dest=$destination"; changed=true; }
-    [ "$(uci -q get "network.${section}.lookup")" = '{{ xp2p_openwrt_underlay_lookup_table }}' ] || { uci set "network.${section}.lookup={{ xp2p_openwrt_underlay_lookup_table }}"; changed=true; }
-    [ "$(uci -q get "network.${section}.priority")" = "$priority" ] || { uci set "network.${section}.priority=$priority"; changed=true; }
-    if ! ip -4 rule show priority "$priority" | grep -F "to $live_destination lookup {{ xp2p_openwrt_underlay_lookup_table }}" >/dev/null; then
-      ip -4 rule add priority "$priority" to "$destination" lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
-      changed=true
+    uci_changed=false
+    [ "$(uci -q get "network.${section}")" = rule ] || { uci set "network.${section}=rule"; changed=true; uci_changed=true; }
+    [ "$(uci -q get "network.${section}.dest")" = "$destination" ] || { uci set "network.${section}.dest=$destination"; changed=true; uci_changed=true; }
+    [ "$(uci -q get "network.${section}.lookup")" = '{{ xp2p_openwrt_underlay_lookup_table }}' ] || { uci set "network.${section}.lookup={{ xp2p_openwrt_underlay_lookup_table }}"; changed=true; uci_changed=true; }
+    [ "$(uci -q get "network.${section}.priority")" = "$priority" ] || { uci set "network.${section}.priority=$priority"; changed=true; uci_changed=true; }
+    # A UCI commit makes netifd install a newly declared rule. Only reconcile
+    # live state directly when the declaration was already stable; otherwise
+    # adding it here would create a duplicate after commit.
+    if [ "$uci_changed" = false ]; then
+      count="$(ip -4 rule show priority "$priority" | grep -Fc "to $live_destination lookup {{ xp2p_openwrt_underlay_lookup_table }}" || true)"
+      if [ "$count" -eq 0 ]; then
+        ip -4 rule add priority "$priority" to "$destination" lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
+        changed=true
+      fi
+      while [ "$count" -gt 1 ]; do
+        ip -4 rule del priority "$priority" to "$destination" lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
+        count=$((count - 1))
+        changed=true
+      done
     fi
     [ "$changed" = false ] || echo changed=true
   loop: "{{ xp2p_openwrt_underlay_endpoints }}"
