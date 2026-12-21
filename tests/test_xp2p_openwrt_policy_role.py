@@ -22,3 +22,13 @@ def test_policy_role_uses_independent_policy_reconciliation():
     observe = (ROOT / "roles/xp2p_openwrt_policy/tasks/observe.yml").read_text(encoding="utf-8")
     assert "xray_multi_policy_fragment_plan" in observe
     assert "jq -Mcn" in observe
+
+
+def test_policy_role_syncs_verified_xray_assets_before_publication():
+    apply = (ROOT / "roles/xp2p_openwrt_policy/tasks/apply.yml").read_text(encoding="utf-8")
+    context = (ROOT / "roles/xp2p_openwrt_policy/tasks/context.yml").read_text(encoding="utf-8")
+
+    assert apply.index("tasks_from: cache") < apply.index("publish-xray-config")
+    assert apply.index("tasks_from: sync") < apply.index("publish-xray-config")
+    assert "geoip.dat" in context
+    assert "geosite.dat" in context

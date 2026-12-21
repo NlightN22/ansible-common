@@ -5,3 +5,9 @@ xp2p_openwrt_policy_transport_dir: "{{ inventory_env_dir }}/models/transports"
 xp2p_openwrt_policy_fail_on_drift: false
 xp2p_openwrt_policy_runtime_helper_rule_section: xp2pc_lan_intercept
 xp2p_openwrt_policy_runtime_helper_route_section: xp2pc_lan_intercept_default
+xp2p_openwrt_policy_dat_cache_dir: "{{ playbook_dir }}/.cache/xp2p-policy-dat"
+xp2p_openwrt_policy_dat_force: false
+xp2p_openwrt_policy_scp_extra_args:
+  - -O
+  - -o
+  - StrictHostKeyChecking=accept-new
