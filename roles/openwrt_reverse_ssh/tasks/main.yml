@@ -7,8 +7,7 @@
       - openwrt_reverse_ssh_remote_port | int > 0
       - openwrt_reverse_ssh_target_port | int > 0
       - openwrt_reverse_ssh_keepalive_seconds | int > 0
-      - openwrt_reverse_ssh_idle_timeout_seconds | int > openwrt_reverse_ssh_keepalive_seconds | int
-      - openwrt_reverse_ssh_lease_timeout_seconds | int > 0
+      - openwrt_reverse_ssh_server_alive_count_max | int > 0
     fail_msg: "Reverse SSH requires valid endpoints and bounded keepalive timeouts."
 
 - name: Verify reverse SSH identity and host trust
@@ -26,19 +25,41 @@
     dbclient -o help 2>&1 | grep -q 'ExitOnForwardFailure'
   changed_when: false
 
-- name: Check autossh package
-  ansible.builtin.raw: opkg list-installed autossh | grep -q '^autossh - '
+- name: Check autossh and OpenSSH client packages
+  ansible.builtin.raw: |
+    opkg list-installed autossh | grep -q '^autossh - '
+    opkg list-installed openssh-client | grep -q '^openssh-client - '
+    opkg list-installed dropbearconvert | grep -q '^dropbearconvert - '
   register: openwrt_reverse_ssh_autossh_installed
   changed_when: false
   failed_when: false
 
-- name: Install official OpenWrt autossh package
+- name: Install official OpenWrt autossh and OpenSSH client packages
   ansible.builtin.raw: |
     set -eu
     opkg update
-    opkg install autossh
+    opkg install autossh openssh-client dropbearconvert
   when: openwrt_reverse_ssh_autossh_installed.rc != 0
   changed_when: true
+
+- name: Convert existing Dropbear identity for OpenSSH without changing key material
+  ansible.builtin.raw: |
+    set -eu
+    target='{{ openwrt_reverse_ssh_openssh_identity_file }}'
+    temporary="${target}.ansible.$$"
+    mkdir -p "$(dirname "$target")"
+    chmod 0700 "$(dirname "$target")"
+    dropbearconvert dropbear openssh '{{ openwrt_reverse_ssh_identity_file }}' "$temporary" >/dev/null
+    chmod 0600 "$temporary"
+    if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
+      rm -f "$temporary"
+      echo unchanged
+    else
+      mv "$temporary" "$target"
+      echo changed
+    fi
+  register: openwrt_reverse_ssh_identity_conversion
+  changed_when: openwrt_reverse_ssh_identity_conversion.stdout | trim == 'changed'
 
 - name: Reconcile autossh UCI instance
   ansible.builtin.raw: |
@@ -66,8 +87,8 @@
     set_option monitorport 0
     set_option poll '{{ openwrt_reverse_ssh_autossh_poll_seconds }}'
     set_option gatetime 0
-    set_option path '/usr/bin/dbclient'
-    set_option ssh "-N -T -K {{ openwrt_reverse_ssh_keepalive_seconds }} -I {{ openwrt_reverse_ssh_idle_timeout_seconds }} -i {{ openwrt_reverse_ssh_identity_file }} -o ExitOnForwardFailure=yes -p {{ openwrt_reverse_ssh_server_port }} {{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}"
+    set_option path '/usr/bin/ssh'
+    set_option ssh "-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval={{ openwrt_reverse_ssh_keepalive_seconds }} -o ServerAliveCountMax={{ openwrt_reverse_ssh_server_alive_count_max }} -i {{ openwrt_reverse_ssh_openssh_identity_file }} -p {{ openwrt_reverse_ssh_server_port }} {{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}"
     if [ "$changed" = true ]; then
       uci commit autossh
       echo changed
@@ -102,9 +123,9 @@
     deadline=$(( $(date +%s) + 30 ))
     while [ "$(date +%s)" -lt "$deadline" ]; do
       if pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null \
-        && pgrep -f '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:' >/dev/null; then
+        && pgrep -f '[/]usr/libexec/ssh-openssh .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:' >/dev/null; then
         pgrep -af '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}'
-        pgrep -af '[/]usr/bin/dbclient .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
+        pgrep -af '[/]usr/libexec/ssh-openssh .* -R {{ openwrt_reverse_ssh_remote_bind_address | regex_escape }}:{{ openwrt_reverse_ssh_remote_port }}:'
         exit 0
       fi
       sleep 1

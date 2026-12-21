@@ -7,16 +7,16 @@ ROOT = Path(__file__).resolve().parents[1]
 def test_reverse_ssh_role_uses_official_autossh_and_bounded_dbclient():
     tasks = (ROOT / "roles/openwrt_reverse_ssh/tasks/main.yml").read_text()
 
-    assert "opkg install autossh" in tasks
+    assert "opkg install autossh openssh-client dropbearconvert" in tasks
     assert "/etc/init.d/autossh enable" in tasks
     assert "set_option monitorport 0" in tasks
-    assert "-N -T -K" in tasks
-    assert "-I {{ openwrt_reverse_ssh_idle_timeout_seconds }}" in tasks
+    assert "ServerAliveInterval={{ openwrt_reverse_ssh_keepalive_seconds }}" in tasks
+    assert "ServerAliveCountMax={{ openwrt_reverse_ssh_server_alive_count_max }}" in tasks
     assert "ExitOnForwardFailure=yes" in tasks
-    assert "set_option path '/usr/bin/dbclient'" in tasks
+    assert "set_option path '/usr/bin/ssh'" in tasks
+    assert "dropbearconvert dropbear openssh" in tasks
     assert "while true" not in tasks
-    assert "openwrt_reverse_ssh_lease_timeout_seconds" in tasks
-    assert "dbclient .* -R" in tasks
+    assert "ssh-openssh .* -R" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():
@@ -46,7 +46,7 @@ def test_reverse_ssh_hub_lease_is_allowlisted_and_owner_checked():
 def test_reverse_ssh_bootstrap_uses_official_autossh():
     script = (ROOT / "scripts/openwrt/bootstrap-reverse-ssh").read_text()
 
-    assert "opkg install autossh" in script
+    assert "opkg install autossh openssh-client dropbearconvert" in script
     assert "/etc/init.d/autossh enable" in script
     assert "monitorport=0" in script
     assert "while true" not in script

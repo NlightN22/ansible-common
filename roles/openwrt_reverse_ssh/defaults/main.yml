@@ -19,5 +19,5 @@ openwrt_reverse_ssh_startup_grace_seconds: 3
 openwrt_reverse_ssh_state_file: /var/run/secure-reverse-ssh.state
 openwrt_reverse_ssh_autossh_section: secure_reverse_ssh
 openwrt_reverse_ssh_autossh_poll_seconds: 30
-openwrt_reverse_ssh_idle_timeout_seconds: 90
-openwrt_reverse_ssh_lease_timeout_seconds: 15
+openwrt_reverse_ssh_openssh_identity_file: /root/.ssh/reverse_ssh_ed25519
+openwrt_reverse_ssh_server_alive_count_max: 3

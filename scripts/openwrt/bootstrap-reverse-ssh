@@ -63,10 +63,18 @@ case "$mode" in
     router_key="$(public_key)"
     [ -n "$router_key" ]
 
-    if ! opkg list-installed autossh | grep -q '^autossh - '; then
+    if ! opkg list-installed autossh | grep -q '^autossh - ' \
+      || ! opkg list-installed openssh-client | grep -q '^openssh-client - ' \
+      || ! opkg list-installed dropbearconvert | grep -q '^dropbearconvert - '; then
       opkg update
-      opkg install autossh
+      opkg install autossh openssh-client dropbearconvert
     fi
+
+    openssh_identity='/root/.ssh/reverse_ssh_ed25519'
+    temporary_identity="${openssh_identity}.bootstrap.$$"
+    dropbearconvert dropbear openssh "$identity_file" "$temporary_identity" >/dev/null
+    chmod 0600 "$temporary_identity"
+    mv "$temporary_identity" "$openssh_identity"
 
     uci -q delete "autossh.$service_section" || true
     uci set "autossh.$service_section=autossh"
@@ -77,8 +85,8 @@ case "$mode" in
     uci set "autossh.$service_section.monitorport=0"
     uci set "autossh.$service_section.poll=30"
     uci set "autossh.$service_section.gatetime=0"
-    uci set "autossh.$service_section.path=/usr/bin/dbclient"
-    uci set "autossh.$service_section.ssh=-N -T -K 30 -I 90 -i $identity_file -o ExitOnForwardFailure=yes -p $hub_port root@$hub"
+    uci set "autossh.$service_section.path=/usr/bin/ssh"
+    uci set "autossh.$service_section.ssh=-N -T -o BatchMode=yes -o ExitOnForwardFailure=yes -o ServerAliveInterval=30 -o ServerAliveCountMax=3 -i $openssh_identity -p $hub_port root@$hub"
     uci commit autossh
     if [ -x /etc/init.d/secure-reverse-ssh ]; then
       /etc/init.d/secure-reverse-ssh disable 2>/dev/null || true
