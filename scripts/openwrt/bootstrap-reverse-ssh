@@ -91,6 +91,10 @@ EOF
     uci set "autossh.$service_section.path=$adapter"
     uci set "autossh.$service_section.ssh=-N -T -K 30 -I 90 -i $identity_file -o ExitOnForwardFailure=yes -p $hub_port root@$hub"
     uci commit autossh
+    if [ -x /etc/init.d/secure-reverse-ssh ]; then
+      /etc/init.d/secure-reverse-ssh disable 2>/dev/null || true
+      /etc/init.d/secure-reverse-ssh stop 2>/dev/null || true
+    fi
     /etc/init.d/autossh enable
     /etc/init.d/autossh restart
 
