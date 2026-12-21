@@ -5,10 +5,10 @@
     managed='{"rules":[]}'
     runtime='{"rules":[]}'
     outbounds='{"outbounds":[]}'
-    [ ! -f '{{ xp2p_openwrt_policy_routing_file }}' ] || managed="$(jq -c '{rules: (.rules // [])}' '{{ xp2p_openwrt_policy_routing_file }}')"
-    [ ! -f /etc/xp2p/.state/live/config-client/xray.json ] || runtime="$(jq -c '{rules: (.routing.rules // [])}' /etc/xp2p/.state/live/config-client/xray.json)"
-    [ ! -f '{{ xp2p_openwrt_policy_outbounds_file }}' ] || outbounds="$(jq -c '{outbounds: (.outbounds // [])}' '{{ xp2p_openwrt_policy_outbounds_file }}')"
-    jq -cn --argjson managed "$managed" --argjson runtime "$runtime" --argjson outbounds "$outbounds" \
+    [ ! -f '{{ xp2p_openwrt_policy_routing_file }}' ] || managed="$(jq -Mc '{rules: (.rules // [])}' '{{ xp2p_openwrt_policy_routing_file }}')"
+    [ ! -f /etc/xp2p/.state/live/config-client/xray.json ] || runtime="$(jq -Mc '{rules: (.routing.rules // [])}' /etc/xp2p/.state/live/config-client/xray.json)"
+    [ ! -f '{{ xp2p_openwrt_policy_outbounds_file }}' ] || outbounds="$(jq -Mc '{outbounds: (.outbounds // [])}' '{{ xp2p_openwrt_policy_outbounds_file }}')"
+    jq -Mcn --argjson managed "$managed" --argjson runtime "$runtime" --argjson outbounds "$outbounds" \
       '{routing: {managed: $managed, runtime: $runtime}, outbounds: $outbounds}'
   register: xp2p_openwrt_policy_observed
   changed_when: false
