@@ -111,8 +111,8 @@ def test_plan_renders_multiple_or_match_rules_for_one_policy():
         {"ip_rules": ["geoip:ru"]},
     ]
     plan = MODULE.xp2p_policy_plan(value, TRANSPORTS)
-    rules = [rule for rule in plan["routing_fragment"]["rules"] if rule["ruleTag"] == "secure-policy-ru"]
+    rules = [rule for rule in plan["routing_fragment"]["rules"] if rule["ruleTag"].startswith("secure-policy-ru")]
     assert rules == [
         {"type": "field", "ruleTag": "secure-policy-ru", "outboundTag": "proxy-edge-a", "domain": ["domain:example.ru"]},
-        {"type": "field", "ruleTag": "secure-policy-ru", "outboundTag": "proxy-edge-a", "ip": ["geoip:ru"]},
+        {"type": "field", "ruleTag": "secure-policy-ru-match-2", "outboundTag": "proxy-edge-a", "ip": ["geoip:ru"]},
     ]

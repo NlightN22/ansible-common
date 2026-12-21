@@ -89,7 +89,7 @@ def test_multi_policy_reconcile_does_not_apply_one_policy_selection_to_another()
 def test_multi_policy_reconcile_preserves_one_selection_across_all_policy_rules():
     expected = multi_policy_fragment()
     expected["rules"].insert(1, {
-        "ruleTag": "secure-policy-ru", "ip": ["geoip:ru"], "outboundTag": "proxy-ex4"
+        "ruleTag": "secure-policy-ru-match-2", "ip": ["geoip:ru"], "outboundTag": "proxy-ex4"
     })
     actual = deepcopy(expected)
     actual["rules"][0]["outboundTag"] = "proxy-dcpkt2"

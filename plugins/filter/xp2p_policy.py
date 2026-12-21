@@ -64,10 +64,13 @@ def _cidr_contains(cidr: str, address: str) -> bool:
         return False
 
 
-def _match_rule(policy_id: str, match: dict[str, Any], outbound: str) -> dict[str, Any]:
+def _match_rule(policy_id: str, match: dict[str, Any], outbound: str, match_index: int = 0) -> dict[str, Any]:
+    rule_tag = f"secure-policy-{policy_id}"
+    if match_index:
+        rule_tag = f"{rule_tag}-match-{match_index + 1}"
     rule: dict[str, Any] = {
         "type": "field",
-        "ruleTag": f"secure-policy-{policy_id}",
+        "ruleTag": rule_tag,
         "outboundTag": outbound,
     }
     for source, target in _MATCH_FIELDS.items():
@@ -172,7 +175,7 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
             matches = [policy.get("match", {})]
         for index, raw_match in enumerate(matches):
             match = _mapping(raw_match, f"policy {policy_id} match {index + 1}")
-            policy_rules.append(_match_rule(policy_id, match, candidate_tags[0]))
+            policy_rules.append(_match_rule(policy_id, match, candidate_tags[0], index))
         normalized_policies.append({
             "id": policy_id,
             "action": action,

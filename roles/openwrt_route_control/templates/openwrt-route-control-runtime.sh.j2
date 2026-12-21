@@ -113,14 +113,14 @@ case "$command" in
     trap 'rm -f "$candidate"' EXIT HUP INT TERM
     jq -e --arg rule_tag "$rule_tag" --arg desired "$desired_tag" --argjson candidates "$candidate_tags_json" '
       ($candidates | index($desired)) != null and
-      ([.rules[] | select(.ruleTag? == $rule_tag)] | length >= 1) and
-      ([.rules[] | select(.ruleTag? == $rule_tag) | .outboundTag] | unique | length == 1) and
-      ([.rules[] | select(.ruleTag? == $rule_tag)][0].outboundTag as $current |
+      ([.rules[] | select(.ruleTag? == $rule_tag or ((.ruleTag? // "") | startswith($rule_tag + "-match-")))] | length >= 1) and
+      ([.rules[] | select(.ruleTag? == $rule_tag or ((.ruleTag? // "") | startswith($rule_tag + "-match-"))) | .outboundTag] | unique | length == 1) and
+      ([.rules[] | select(.ruleTag? == $rule_tag or ((.ruleTag? // "") | startswith($rule_tag + "-match-")))][0].outboundTag as $current |
         $current != null and ($candidates | index($current)) != null)
     ' "$routing_file" >/dev/null
     jq --arg rule_tag "$rule_tag" --arg desired "$desired_tag" --argjson candidates "$candidate_tags_json" '
       .rules |= map(
-        if (.ruleTag? == $rule_tag and (.outboundTag? as $tag | $tag != null and ($candidates | index($tag)) != null))
+        if ((.ruleTag? == $rule_tag or ((.ruleTag? // "") | startswith($rule_tag + "-match-"))) and (.outboundTag? as $tag | $tag != null and ($candidates | index($tag)) != null))
         then .outboundTag = $desired
         else .
         end

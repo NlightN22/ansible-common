@@ -73,11 +73,14 @@ def xray_multi_policy_fragment_plan(expected, observed, policy_candidates=None):
         if not candidates:
             raise AnsibleFilterError(f"policy {policy_id!r} has no candidate tags")
         rule_tag = f"secure-policy-{policy_id}"
+        def belongs_to_policy(rule) -> bool:
+            tag = str(rule.get("ruleTag", ""))
+            return tag == rule_tag or tag.startswith(f"{rule_tag}-match-")
         actual = {
             rule.get("outboundTag")
             for rule in managed_rules
             if isinstance(rule, dict)
-            and rule.get("ruleTag") == rule_tag
+            and belongs_to_policy(rule)
             and rule.get("outboundTag") in candidates
         }
         if len(actual) > 1:
@@ -85,7 +88,7 @@ def xray_multi_policy_fragment_plan(expected, observed, policy_candidates=None):
         if len(actual) == 1:
             selected = next(iter(actual))
             for rule in desired["rules"]:
-                if rule.get("ruleTag") == rule_tag:
+                if belongs_to_policy(rule):
                     rule["outboundTag"] = selected
 
     rules = desired["rules"]
