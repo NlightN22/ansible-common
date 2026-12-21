@@ -25,6 +25,17 @@
     xp2p_dat_refresh_restart_service: true
   when: xp2p_openwrt_policy_dat_model.dat_files | length > 0
 
+- name: Ensure XP2P client is running before policy publication
+  ansible.builtin.raw: |
+    if xp2p client service status >/dev/null 2>&1; then
+      echo changed=false
+    else
+      xp2p client service start
+      echo changed=true
+    fi
+  register: xp2p_openwrt_policy_service_start
+  changed_when: "'changed=true' in xp2p_openwrt_policy_service_start.stdout"
+
 - name: Install the OpenWrt route-control runtime helper
   ansible.builtin.include_role:
     name: ansible_common.core.openwrt_route_control
