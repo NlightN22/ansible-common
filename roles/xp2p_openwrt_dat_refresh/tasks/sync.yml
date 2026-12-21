@@ -6,6 +6,7 @@
       - xp2p_dat_refresh_model.remote_dat_dir | default('') | length > 0
       - xp2p_dat_refresh_model.dat_files | default([]) | length > 0
       - xp2p_dat_refresh_model.dat_files | selectattr('checksum_url', 'defined') | list | length == xp2p_dat_refresh_model.dat_files | length
+      - xp2p_dat_refresh_transfer_mode in ['scp', 'remote_download']
     fail_msg: "XP2P dat refresh model must define id, remote_dat_dir, and dat_files."
     quiet: true
 
@@ -72,6 +73,38 @@
     xp2p_dat_refresh_local_stat: "{{ xp2p_dat_refresh_local_dat_sync.results[xp2p_dat_refresh_dat_index].stat }}"
   delegate_to: localhost
   when: >-
+    xp2p_dat_refresh_transfer_mode == 'scp'
+    and
+    not (xp2p_dat_refresh_skip_sync | default(false) | bool)
+    and (
+      xp2p_dat_refresh_force | bool
+      or (xp2p_dat_refresh_remote_parts | length) < 2
+      or (xp2p_dat_refresh_remote_parts[0] | int) <= 0
+      or (xp2p_dat_refresh_remote_parts[0] | int) != (xp2p_dat_refresh_local_stat.size | int)
+      or xp2p_dat_refresh_remote_parts[1] != xp2p_dat_refresh_local_stat.checksum
+    )
+
+- name: Download changed XP2P dat files directly to router staging path
+  ansible.builtin.raw: |
+    set -eu
+    staged='{{ xp2p_dat_refresh_model.remote_dat_dir }}/.{{ item.name }}.ansible-staging'
+    rm -f "$staged"
+    if command -v uclient-fetch >/dev/null 2>&1; then
+      uclient-fetch -T '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' -O "$staged" '{{ item.url }}'
+    else
+      wget -T '{{ xp2p_dat_refresh_transfer_timeout_seconds | int }}' -O "$staged" '{{ item.url }}'
+    fi
+  loop: "{{ xp2p_dat_refresh_model.dat_files }}"
+  loop_control:
+    index_var: xp2p_dat_refresh_dat_index
+    label: "{{ item.name }}"
+  vars:
+    xp2p_dat_refresh_remote_parts: "{{ xp2p_dat_refresh_remote_dat_sync.results[xp2p_dat_refresh_dat_index].stdout.split() }}"
+    xp2p_dat_refresh_local_stat: "{{ xp2p_dat_refresh_local_dat_sync.results[xp2p_dat_refresh_dat_index].stat }}"
+  changed_when: true
+  when: >-
+    xp2p_dat_refresh_transfer_mode == 'remote_download'
+    and
     not (xp2p_dat_refresh_skip_sync | default(false) | bool)
     and (
       xp2p_dat_refresh_force | bool

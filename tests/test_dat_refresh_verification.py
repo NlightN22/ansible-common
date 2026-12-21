@@ -41,3 +41,15 @@ def test_invalid_dat_is_not_marked_fresh(tmp_path):
     result = subprocess.run(["sh", "-c", verification_script(tmp_path, "0" * 64)], capture_output=True)
     assert result.returncode != 0
     assert abs(file.stat().st_mtime - old) < 1
+
+
+def test_remote_download_stages_before_verified_atomic_promotion():
+    tasks = yaml.safe_load(TASKS.read_text(encoding="utf-8"))
+    download = next(task for task in tasks if task["name"].startswith("Download changed"))
+    promote = next(task for task in tasks if task["name"].startswith("Verify staged"))
+
+    assert "xp2p_dat_refresh_transfer_mode == 'remote_download'" in download["when"]
+    assert "uclient-fetch" in download["ansible.builtin.raw"]
+    assert ".ansible-staging" in download["ansible.builtin.raw"]
+    assert "sha256sum -c" in promote["ansible.builtin.raw"]
+    assert "mv -f" in promote["ansible.builtin.raw"]
