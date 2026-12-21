@@ -37,6 +37,18 @@ def main() -> int:
     lines = original.decode("utf-8").splitlines(keepends=True)
 
     headers = [(index, match) for index, line in enumerate(lines) if (match := XHTTP_RE.match(line.rstrip("\r\n")))]
+    if not headers:
+        # A fresh `xp2p server install` does not write the table; create it
+        # as the first sub-table of [server].
+        server = next((i for i, line in enumerate(lines) if line.strip() == "[server]"), None)
+        if server is None:
+            raise SystemExit("expected a [server] table")
+        insert_at = next(
+            (i for i in range(server + 1, len(lines)) if TABLE_RE.match(lines[i].rstrip("\r\n"))),
+            len(lines),
+        )
+        lines[insert_at:insert_at] = ["  [server.xhttp]\n", "\n"]
+        headers = [(insert_at, XHTTP_RE.match("  [server.xhttp]"))]
     if len(headers) != 1:
         raise SystemExit(f"expected exactly one [server.xhttp] table, found {len(headers)}")
 
