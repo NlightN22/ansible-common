@@ -1,0 +1,39 @@
+---
+- name: Validate XP2P OpenWrt policy operation
+  ansible.builtin.assert:
+    that:
+      - xp2p_openwrt_policy_operation in ['audit', 'apply', 'healthcheck']
+      - xp2p_openwrt_policy_model_file | length > 0
+
+- name: Build XP2P OpenWrt policy context
+  ansible.builtin.include_tasks: context.yml
+
+- name: Observe XP2P OpenWrt policy state
+  ansible.builtin.include_tasks: observe.yml
+
+- name: Apply XP2P OpenWrt policy fragments
+  ansible.builtin.include_tasks: apply.yml
+  when: xp2p_openwrt_policy_operation == 'apply'
+
+- name: Verify XP2P OpenWrt policy state
+  ansible.builtin.include_tasks: healthcheck.yml
+  when: xp2p_openwrt_policy_operation in ['apply', 'healthcheck']
+
+- name: Report XP2P OpenWrt policy drift
+  ansible.builtin.debug:
+    msg:
+      routing_file_changed: "{{ xp2p_openwrt_policy_routing_plan.file_changed }}"
+      routing_runtime_changed: "{{ xp2p_openwrt_policy_routing_plan.runtime_changed }}"
+      outbounds_file_changed: "{{ xp2p_openwrt_policy_outbounds_changed }}"
+      policy_candidates: "{{ xp2p_openwrt_policy_plan.policy_candidates }}"
+  when: xp2p_openwrt_policy_operation == 'audit'
+
+- name: Fail an XP2P OpenWrt policy audit on drift when requested
+  ansible.builtin.assert:
+    that:
+      - not xp2p_openwrt_policy_routing_plan.file_changed
+      - not xp2p_openwrt_policy_routing_plan.runtime_changed
+      - not xp2p_openwrt_policy_outbounds_changed
+  when:
+    - xp2p_openwrt_policy_operation == 'audit'
+    - xp2p_openwrt_policy_fail_on_drift | bool

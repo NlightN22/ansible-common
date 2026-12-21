@@ -1,0 +1,7 @@
+---
+xp2p_openwrt_policy_operation: audit
+xp2p_openwrt_policy_model_file: ""
+xp2p_openwrt_policy_transport_dir: "{{ inventory_env_dir }}/models/transports"
+xp2p_openwrt_policy_fail_on_drift: false
+xp2p_openwrt_policy_runtime_helper_rule_section: xp2pc_lan_intercept
+xp2p_openwrt_policy_runtime_helper_route_section: xp2pc_lan_intercept_default

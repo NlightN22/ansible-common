@@ -1,0 +1,34 @@
+---
+- name: Read owned and live XP2P policy fragments
+  ansible.builtin.raw: |
+    set -eu
+    managed='{"rules":[]}'
+    runtime='{"rules":[]}'
+    outbounds='{"outbounds":[]}'
+    [ ! -f '{{ xp2p_openwrt_policy_routing_file }}' ] || managed="$(jq -c '{rules: (.rules // [])}' '{{ xp2p_openwrt_policy_routing_file }}')"
+    [ ! -f /etc/xp2p/.state/live/config-client/xray.json ] || runtime="$(jq -c '{rules: (.routing.rules // [])}' /etc/xp2p/.state/live/config-client/xray.json)"
+    [ ! -f '{{ xp2p_openwrt_policy_outbounds_file }}' ] || outbounds="$(jq -c '{outbounds: (.outbounds // [])}' '{{ xp2p_openwrt_policy_outbounds_file }}')"
+    jq -cn --argjson managed "$managed" --argjson runtime "$runtime" --argjson outbounds "$outbounds" \
+      '{routing: {managed: $managed, runtime: $runtime}, outbounds: $outbounds}'
+  register: xp2p_openwrt_policy_observed
+  changed_when: false
+
+- name: Preserve unowned appended XP2P outbounds
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_desired_outbounds:
+      outbounds: >-
+        {{ ((xp2p_openwrt_policy_observed.stdout | from_json).outbounds.outbounds
+            | rejectattr('tag', 'equalto', 'blocked') | list)
+           + xp2p_openwrt_policy_plan.outbounds_fragment.outbounds }}
+
+- name: Calculate XP2P policy drift
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_routing_plan: >-
+      {{ xp2p_openwrt_policy_plan.routing_fragment
+         | ansible_common.core.xray_multi_policy_fragment_plan(
+             (xp2p_openwrt_policy_observed.stdout | from_json).routing,
+             xp2p_openwrt_policy_plan.policy_candidates
+           ) }}
+    xp2p_openwrt_policy_outbounds_changed: >-
+      {{ (xp2p_openwrt_policy_observed.stdout | from_json).outbounds
+         != xp2p_openwrt_policy_desired_outbounds }}

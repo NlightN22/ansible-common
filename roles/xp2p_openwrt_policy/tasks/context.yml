@@ -1,0 +1,41 @@
+---
+- name: Load the operator-owned OpenWrt policy model
+  ansible.builtin.include_vars:
+    file: "{{ xp2p_openwrt_policy_model_file }}"
+    name: xp2p_openwrt_policy_document
+
+- name: Initialize XP2P policy transport IDs
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_transport_ids: []
+
+- name: Collect XP2P policy transport IDs
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_transport_ids: >-
+      {{ xp2p_openwrt_policy_transport_ids | union(item.candidates | default([])) }}
+  loop: "{{ xp2p_openwrt_policy_document.openwrt_router.policy.traffic_policies }}"
+  loop_control:
+    label: "{{ item.id }}"
+
+- name: Include the final XP2P policy transport
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_transport_ids: >-
+      {{ xp2p_openwrt_policy_transport_ids | union([xp2p_openwrt_policy_document.openwrt_router.policy.final_transport]) }}
+
+- name: Load XP2P policy transport models
+  ansible.builtin.include_vars:
+    file: "{{ xp2p_openwrt_policy_transport_dir }}/{{ item }}.yml"
+    name: xp2p_openwrt_policy_transport_document
+  loop: "{{ xp2p_openwrt_policy_transport_ids }}"
+  register: xp2p_openwrt_policy_transport_loads
+
+- name: Build the validated XP2P policy plan
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_plan: >-
+      {{ xp2p_openwrt_policy_document.openwrt_router.policy
+         | ansible_common.core.xp2p_policy_plan(
+             xp2p_openwrt_policy_transport_loads.results
+             | map(attribute='ansible_facts.xp2p_openwrt_policy_transport_document.transport')
+             | list
+           ) }}
+    xp2p_openwrt_policy_routing_file: "{{ xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.routing_file }}"
+    xp2p_openwrt_policy_outbounds_file: "{{ xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.outbounds_file }}"

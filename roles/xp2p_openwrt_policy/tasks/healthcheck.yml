@@ -1,0 +1,18 @@
+---
+- name: Wait for XP2P to consume the modeled policy fragments
+  ansible.builtin.raw: |
+    set -eu
+    jq -e --slurpfile expected '{{ xp2p_openwrt_policy_routing_file }}' \
+      '.routing.rules[-($expected[0].rules | length):] == $expected[0].rules' \
+      /etc/xp2p/.state/live/config-client/xray.json >/dev/null
+    jq -e --slurpfile expected '{{ xp2p_openwrt_policy_outbounds_file }}' \
+      '. as $root | ($expected[0].outbounds // []) as $wanted |
+       all($wanted[]; . as $item | any($root.outbounds[]; .tag == $item.tag and .protocol == $item.protocol))' \
+      /etc/xp2p/.state/live/config-client/xray.json >/dev/null
+  args:
+    executable: /bin/sh
+  register: xp2p_openwrt_policy_runtime_health
+  changed_when: false
+  retries: 12
+  delay: 5
+  until: xp2p_openwrt_policy_runtime_health.rc == 0

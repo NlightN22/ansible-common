@@ -1,0 +1,7 @@
+---
+- name: Exercise XP2P OpenWrt policy role syntax
+  hosts: all
+  gather_facts: false
+  roles:
+    - role: ansible_common.core.xp2p_openwrt_policy
+      xp2p_openwrt_policy_model_file: /tmp/model.yml

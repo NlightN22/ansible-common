@@ -1,0 +1,23 @@
+from pathlib import Path
+
+
+ROOT = Path(__file__).parents[1]
+
+
+def test_policy_role_preserves_unowned_appended_outbounds():
+    observe = (ROOT / "roles/xp2p_openwrt_policy/tasks/observe.yml").read_text(encoding="utf-8")
+    assert "rejectattr('tag', 'equalto', 'blocked')" in observe
+    assert "xp2p_openwrt_policy_desired_outbounds" in observe
+
+
+def test_policy_role_uses_atomic_publisher_without_global_network_reload():
+    apply = (ROOT / "roles/xp2p_openwrt_policy/tasks/apply.yml").read_text(encoding="utf-8")
+    assert apply.count("publish-xray-config") == 2
+    assert "/etc/init.d/network" not in apply
+    assert "/etc/init.d/firewall" not in apply
+    assert "xp2p client service restart" not in apply
+
+
+def test_policy_role_uses_independent_policy_reconciliation():
+    observe = (ROOT / "roles/xp2p_openwrt_policy/tasks/observe.yml").read_text(encoding="utf-8")
+    assert "xray_multi_policy_fragment_plan" in observe
