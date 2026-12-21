@@ -41,7 +41,6 @@ known_host="$hub"
 known_hosts='/root/.ssh/known_hosts'
 authorized_keys='/etc/dropbear/authorized_keys'
 service_section="secure_reverse_ssh_${remote_port}"
-adapter='/usr/libexec/secure-reverse-ssh-ssh'
 
 public_key() {
   dropbearkey -y -f "$identity_file" 2>/dev/null | awk '/^ssh-/{print; exit}'
@@ -69,38 +68,6 @@ case "$mode" in
       opkg install autossh
     fi
 
-    mkdir -p /usr/libexec
-    cat > "$adapter" <<EOF
-#!/bin/sh
-set -eu
-lease_pid=''
-deadline_pid=''
-stop_lease() {
-  [ -z "\$deadline_pid" ] || kill "\$deadline_pid" 2>/dev/null || true
-  [ -z "\$lease_pid" ] || kill "\$lease_pid" 2>/dev/null || true
-  [ -z "\$lease_pid" ] || sleep 1
-  [ -z "\$lease_pid" ] || kill -KILL "\$lease_pid" 2>/dev/null || true
-}
-trap stop_lease TERM INT EXIT
-/usr/bin/dbclient -T -K 5 -i '$identity_file' -p '$hub_port' 'root@$hub' \\
-  '/usr/local/sbin/reverse-ssh-lease' release '127.0.0.1' '$remote_port' &
-lease_pid=\$!
-(sleep 15; kill "\$lease_pid" 2>/dev/null || true; sleep 1; kill -KILL "\$lease_pid" 2>/dev/null || true) &
-deadline_pid=\$!
-lease_status=0
-wait "\$lease_pid" || lease_status=\$?
-lease_pid=''
-kill "\$deadline_pid" 2>/dev/null || true
-wait "\$deadline_pid" 2>/dev/null || true
-deadline_pid=''
-trap - TERM INT EXIT
-if [ "\$lease_status" -ne 0 ]; then
-  logger -t secure-reverse-ssh "lease cleanup failed with status \$lease_status; attempting forward"
-fi
-exec /usr/bin/dbclient "\$@"
-EOF
-    chmod 0755 "$adapter"
-
     uci -q delete "autossh.$service_section" || true
     uci set "autossh.$service_section=autossh"
     uci set "autossh.$service_section.enabled=1"
@@ -110,7 +77,7 @@ EOF
     uci set "autossh.$service_section.monitorport=0"
     uci set "autossh.$service_section.poll=30"
     uci set "autossh.$service_section.gatetime=0"
-    uci set "autossh.$service_section.path=$adapter"
+    uci set "autossh.$service_section.path=/usr/bin/dbclient"
     uci set "autossh.$service_section.ssh=-N -T -K 30 -I 90 -i $identity_file -o ExitOnForwardFailure=yes -p $hub_port root@$hub"
     uci commit autossh
     if [ -x /etc/init.d/secure-reverse-ssh ]; then

@@ -13,14 +13,10 @@ def test_reverse_ssh_role_uses_official_autossh_and_bounded_dbclient():
     assert "-N -T -K" in tasks
     assert "-I {{ openwrt_reverse_ssh_idle_timeout_seconds }}" in tasks
     assert "ExitOnForwardFailure=yes" in tasks
-    assert "exec /usr/bin/dbclient" in tasks
+    assert "set_option path '/usr/bin/dbclient'" in tasks
     assert "while true" not in tasks
-    assert "reverse_ssh_hub_lease_helper" in tasks
     assert "openwrt_reverse_ssh_lease_timeout_seconds" in tasks
-    assert "kill -KILL \"$lease_pid\"" in tasks
     assert "dbclient .* -R" in tasks
-    assert "lease cleanup failed" in tasks
-    assert "attempting forward" in tasks
 
 
 def test_reverse_ssh_role_does_not_mutate_network_or_firewall():

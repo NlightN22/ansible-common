@@ -40,63 +40,6 @@
   when: openwrt_reverse_ssh_autossh_installed.rc != 0
   changed_when: true
 
-- name: Deploy bounded lease-aware SSH adapter
-  ansible.builtin.raw: |
-    set -eu
-    target='/usr/libexec/{{ openwrt_reverse_ssh_service_name }}-ssh'
-    temporary="${target}.ansible.$$"
-    cat > "$temporary" <<'EOF'
-    #!/bin/sh
-    set -eu
-    lease_pid=''
-    deadline_pid=''
-    stop_lease() {
-      [ -z "$deadline_pid" ] || kill "$deadline_pid" 2>/dev/null || true
-      [ -z "$lease_pid" ] || kill "$lease_pid" 2>/dev/null || true
-      [ -z "$lease_pid" ] || sleep 1
-      [ -z "$lease_pid" ] || kill -KILL "$lease_pid" 2>/dev/null || true
-      [ -z "$deadline_pid" ] || wait "$deadline_pid" 2>/dev/null || true
-      [ -z "$lease_pid" ] || wait "$lease_pid" 2>/dev/null || true
-    }
-    trap stop_lease TERM INT EXIT
-    /usr/bin/dbclient -T \
-      -K '{{ openwrt_reverse_ssh_keepalive_seconds }}' \
-      -i '{{ openwrt_reverse_ssh_identity_file }}' \
-      -p '{{ openwrt_reverse_ssh_server_port }}' \
-      '{{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}' \
-      '{{ openwrt_reverse_ssh_hub_lease_helper }}' release \
-      '{{ openwrt_reverse_ssh_remote_bind_address }}' '{{ openwrt_reverse_ssh_remote_port }}' &
-    lease_pid=$!
-    (
-      sleep '{{ openwrt_reverse_ssh_lease_timeout_seconds }}'
-      kill "$lease_pid" 2>/dev/null || true
-      sleep 1
-      kill -KILL "$lease_pid" 2>/dev/null || true
-    ) &
-    deadline_pid=$!
-    lease_status=0
-    wait "$lease_pid" || lease_status=$?
-    lease_pid=''
-    kill "$deadline_pid" 2>/dev/null || true
-    wait "$deadline_pid" 2>/dev/null || true
-    deadline_pid=''
-    trap - TERM INT EXIT
-    if [ "$lease_status" -ne 0 ]; then
-      logger -t '{{ openwrt_reverse_ssh_service_name }}' "lease cleanup failed with status $lease_status; attempting forward"
-    fi
-    exec /usr/bin/dbclient "$@"
-    EOF
-    chmod 0755 "$temporary"
-    if [ -f "$target" ] && cmp -s "$temporary" "$target"; then
-      rm -f "$temporary"
-      echo unchanged
-    else
-      mv "$temporary" "$target"
-      echo changed
-    fi
-  register: openwrt_reverse_ssh_adapter_deploy
-  changed_when: openwrt_reverse_ssh_adapter_deploy.stdout | trim == 'changed'
-
 - name: Reconcile autossh UCI instance
   ansible.builtin.raw: |
     set -eu
@@ -123,7 +66,7 @@
     set_option monitorport 0
     set_option poll '{{ openwrt_reverse_ssh_autossh_poll_seconds }}'
     set_option gatetime 0
-    set_option path '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}-ssh'
+    set_option path '/usr/bin/dbclient'
     set_option ssh "-N -T -K {{ openwrt_reverse_ssh_keepalive_seconds }} -I {{ openwrt_reverse_ssh_idle_timeout_seconds }} -i {{ openwrt_reverse_ssh_identity_file }} -o ExitOnForwardFailure=yes -p {{ openwrt_reverse_ssh_server_port }} {{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }}"
     if [ "$changed" = true ]; then
       uci commit autossh
@@ -142,7 +85,7 @@
 
 - name: Start or reconcile autossh service
   ansible.builtin.raw: |
-    if [ '{{ (openwrt_reverse_ssh_adapter_deploy.changed or openwrt_reverse_ssh_autossh_config.changed) | bool | lower }}' = true ]; then
+    if [ '{{ openwrt_reverse_ssh_autossh_config.changed | bool | lower }}' = true ]; then
       /etc/init.d/autossh restart
       echo changed
     elif pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null; then
@@ -181,6 +124,10 @@
     fi
     if [ -f '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}' ]; then
       rm -f '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}'
+      changed=true
+    fi
+    if [ -f '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}-ssh' ]; then
+      rm -f '/usr/libexec/{{ openwrt_reverse_ssh_service_name }}-ssh'
       changed=true
     fi
     [ "$changed" = false ] && echo unchanged || echo changed
