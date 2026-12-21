@@ -45,6 +45,38 @@
   register: xp2p_package_update_openwrt_upgrade
   changed_when: "'Upgrading xp2p' in xp2p_package_update_openwrt_upgrade.stdout"
 
+- name: Read OpenWrt XP2P version after feed upgrade
+  ansible.builtin.raw: "xp2p --version 2>&1 | tr -d '\\r' | tail -n 1"
+  register: xp2p_package_update_openwrt_feed_version
+  changed_when: false
+
+- name: Validate pinned OpenWrt XP2P release fallback
+  ansible.builtin.assert:
+    that:
+      - xp2p_package_update_release_version | length > 0
+      - xp2p_package_update_openwrt_asset | length > 0
+      - xp2p_package_update_openwrt_sha256 is match('^[0-9a-f]{64}$')
+    fail_msg: >-
+      The OpenWrt feed does not provide the expected XP2P version. Declare the
+      exact release asset and SHA-256 in the XP2P package model.
+  when: xp2p_package_update_openwrt_feed_version.stdout | trim != xp2p_package_update_expected_version
+
+- name: Install pinned OpenWrt XP2P release when feed is stale
+  ansible.builtin.raw: |
+    set -eu
+    asset='{{ xp2p_package_update_openwrt_asset }}'
+    expected='{{ xp2p_package_update_openwrt_sha256 }}'
+    package_path="/tmp/xp2p-update-$$.ipk"
+    trap 'rm -f "$package_path"' EXIT HUP INT TERM
+    curl -fsSL --retry 3 --connect-timeout 10 --max-time 300 \
+      '{{ xp2p_package_update_release_base_url }}/v{{ xp2p_package_update_release_version }}/{{ xp2p_package_update_openwrt_asset }}' \
+      -o "$package_path"
+    printf '%s  %s\n' "$expected" "$package_path" | sha256sum -c -
+    opkg install "$package_path"
+  register: xp2p_package_update_openwrt_release_install
+  changed_when: true
+  when: xp2p_package_update_openwrt_feed_version.stdout | trim != xp2p_package_update_expected_version
+
 - name: Restart OpenWrt XP2P service after package update
   ansible.builtin.raw: |
     set -eu

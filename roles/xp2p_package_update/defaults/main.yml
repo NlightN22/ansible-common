@@ -8,3 +8,7 @@ xp2p_package_update_health_statuses:
   - healthy
   - alive
 xp2p_package_update_cleanup_backups_confirm: false
+xp2p_package_update_openwrt_asset: >-
+  {{ resolved_xp2p_network.package.openwrt_aarch64_generic.asset | default('') }}
+xp2p_package_update_openwrt_sha256: >-
+  {{ resolved_xp2p_network.package.openwrt_aarch64_generic.sha256 | default('') }}
