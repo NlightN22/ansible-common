@@ -17,6 +17,11 @@ except ModuleNotFoundError:  # Python < 3.11 (for example Ubuntu 22.04)
         tomllib = None
 
 
+
+def _toml_check(text: str) -> None:
+    if tomllib is not None:
+        tomllib.loads(text)
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
