@@ -31,10 +31,10 @@ def main() -> None:
     target = directory / f"{stamp}.tar.gz"
     partial = target.with_suffix(target.suffix + ".part")
     command = (
-        "set -eu; set -- /etc/config /etc/init.d /usr/local/sbin "
-        "/etc/xp2p/config-client; "
-        "if [ -d /etc/three-x-ui-openwrt-routing ]; then "
-        'set -- "$@" /etc/three-x-ui-openwrt-routing; fi; '
+        "set -eu; set -- /etc/config /etc/init.d; "
+        "for path in /usr/local/sbin /etc/sing-box /etc/xp2p/config-client "
+        "/etc/three-x-ui-openwrt-routing; do "
+        '[ ! -e "$path" ] || set -- "$@" "$path"; done; '
         "if [ -f /usr/libexec/openwrt-route-control-runtime ]; then "
         'set -- "$@" /usr/libexec/openwrt-route-control-runtime; fi; '
         'tar -czf - "$@"'
