@@ -26,6 +26,7 @@
     loop_var: architecture_model_file
     label: "{{ architecture_model_file }}"
   register: architecture_model_loaded_fragments
+  no_log: true
 
 - name: Collect architecture model fragments
   ansible.builtin.set_fact:
@@ -38,6 +39,7 @@
   loop_control:
     loop_var: architecture_model_loaded_result
     label: "{{ architecture_model_loaded_result.ansible_included_var_files | default([]) | first | default('fragment') }}"
+  no_log: true
 
 - name: Publish architecture model
   ansible.builtin.set_fact:
@@ -46,3 +48,4 @@
         architecture_model_fragments
         | ansible_common.core.architecture_model_from_fragments(architecture_model_version)
       }}
+  no_log: true
