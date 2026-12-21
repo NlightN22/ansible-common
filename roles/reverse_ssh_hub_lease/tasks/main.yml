@@ -6,7 +6,7 @@
       - item.remote_bind_address in ['127.0.0.1', '::1']
       - item.remote_port | int > 0
       - item.remote_port | int < 65536
-      - item.public_key | default('') is match('^ssh-(ed25519|rsa) [A-Za-z0-9+/=]+(?: .*)?$')
+      - (item.public_key | default('') | regex_search('^ssh-(ed25519|rsa) [A-Za-z0-9+/=]+(?: .*)?$')) is not none
     fail_msg: "Reverse SSH hub leases must be explicit loopback listeners with valid ports."
   loop: "{{ reverse_ssh_hub_lease_allowed_listeners }}"
 
