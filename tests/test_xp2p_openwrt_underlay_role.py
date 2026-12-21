@@ -16,8 +16,8 @@ def test_underlay_refuses_unrelated_priority_owners():
     assert "is owned by an unrelated rule" in TASKS
 
 
-def test_underlay_does_not_duplicate_a_rule_when_uci_commit_activates_it():
-    assert 'if [ "$uci_changed" = false ]; then' in TASKS
+def test_underlay_reconciles_live_rules_without_duplicates():
+    assert 'uci commit does not make netifd re-read rules' in TASKS
     assert 'while [ "$count" -gt 1 ]; do' in TASKS
     assert 'ip -4 rule del priority' in TASKS
     assert "'uci_changed=true' in" in TASKS

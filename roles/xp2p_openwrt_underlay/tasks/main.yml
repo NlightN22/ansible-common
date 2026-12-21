@@ -41,21 +41,23 @@
     # Router-originated XP2P traffic only: forwarded LAN traffic keeps its
     # normal steering owner and must not bypass the forward policy.
     [ "$(uci -q get "network.${section}.in")" = loopback ] || { uci set "network.${section}.in=loopback"; changed=true; uci_changed=true; }
-    # A UCI commit makes netifd install a newly declared rule. Only reconcile
-    # live state directly when the declaration was already stable; otherwise
-    # adding it here would create a duplicate after commit.
-    if [ "$uci_changed" = false ]; then
-      count="$(ip -4 rule show priority "$priority" | grep -Fc "to $live_destination iif lo lookup {{ xp2p_openwrt_underlay_lookup_table }}" || true)"
-      if [ "$count" -eq 0 ]; then
-        ip -4 rule add priority "$priority" to "$destination" iif lo lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
-        changed=true
-      fi
-      while [ "$count" -gt 1 ]; do
-        ip -4 rule del priority "$priority" to "$destination" iif lo lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
-        count=$((count - 1))
-        changed=true
-      done
+    # uci commit does not make netifd re-read rules, so reconcile the live
+    # rule set directly: drop the legacy unscoped rule and keep exactly one
+    # router-originated rule. The UCI section keeps it persistent at boot.
+    while ip -4 rule show priority "$priority" | grep -E "to $live_destination lookup {{ xp2p_openwrt_underlay_lookup_table }}$" >/dev/null; do
+      ip -4 rule del priority "$priority" to "$destination" lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
+      changed=true
+    done
+    count="$(ip -4 rule show priority "$priority" | grep -Fc "to $live_destination iif lo lookup {{ xp2p_openwrt_underlay_lookup_table }}" || true)"
+    if [ "$count" -eq 0 ]; then
+      ip -4 rule add priority "$priority" to "$destination" iif lo lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
+      changed=true
     fi
+    while [ "$count" -gt 1 ]; do
+      ip -4 rule del priority "$priority" to "$destination" iif lo lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
+      count=$((count - 1))
+      changed=true
+    done
     [ "$uci_changed" = false ] || echo uci_changed=true
     [ "$changed" = false ] || echo changed=true
   loop: "{{ xp2p_openwrt_underlay_endpoints }}"
