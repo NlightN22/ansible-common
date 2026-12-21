@@ -50,3 +50,37 @@ def test_rule_order_is_significant_but_destination_order_is_not():
     assert not plan["file_changed"] and not plan["runtime_changed"]
     actual["rules"].reverse()
     assert module.xray_fragment_plan(expected, {"managed": actual, "runtime": actual}, ["preferred"])["file_changed"]
+
+
+def multi_policy_fragment(ru="proxy-ex4", international="proxy-sw"):
+    return {"rules": [
+        {"ruleTag": "secure-policy-ru", "domain": ["geosite:category-ru"], "outboundTag": ru},
+        {"ruleTag": "secure-policy-international", "network": "tcp,udp", "outboundTag": international},
+    ]}
+
+
+def test_multi_policy_reconcile_preserves_each_independent_selection():
+    expected = multi_policy_fragment()
+    actual = multi_policy_fragment(ru="proxy-dcpkt2", international="wan_direct")
+    runtime = deepcopy(actual)
+    runtime["rules"].insert(0, {"ruleTag": "xp2p-endpoint-ex4", "outboundTag": "wan_direct"})
+    plan = module.xray_multi_policy_fragment_plan(
+        expected,
+        {"managed": actual, "runtime": runtime},
+        {"ru": ["proxy-ex4", "proxy-dcpkt2", "wan_direct"], "international": ["proxy-sw", "wan_direct"]},
+    )
+    assert plan["desired"] == actual
+    assert not plan["file_changed"]
+    assert not plan["runtime_changed"]
+
+
+def test_multi_policy_reconcile_does_not_apply_one_policy_selection_to_another():
+    expected = multi_policy_fragment()
+    actual = multi_policy_fragment(ru="proxy-dcpkt2", international="proxy-sw")
+    plan = module.xray_multi_policy_fragment_plan(
+        expected,
+        {"managed": actual, "runtime": actual},
+        {"ru": ["proxy-ex4", "proxy-dcpkt2", "wan_direct"], "international": ["proxy-sw", "wan_direct"]},
+    )
+    assert plan["desired"]["rules"][0]["outboundTag"] == "proxy-dcpkt2"
+    assert plan["desired"]["rules"][1]["outboundTag"] == "proxy-sw"

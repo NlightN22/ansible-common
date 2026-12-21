@@ -49,6 +49,8 @@ def test_failover_lock_is_outside_xp2p_watched_config_directory():
 def test_route_control_runtime_helper_owns_runtime_mutations():
     assert "uci commit network" in ROUTE_CONTROL_TEMPLATE
     assert "replace-xray-outbound)" in ROUTE_CONTROL_TEMPLATE
+    assert "replace-xray-policy-outbound)" in ROUTE_CONTROL_TEMPLATE
+    assert 'rule_tag="secure-policy-${policy_id}"' in ROUTE_CONTROL_TEMPLATE
     assert ".rules |= map(" in ROUTE_CONTROL_TEMPLATE
 
 
