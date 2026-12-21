@@ -1,0 +1,70 @@
+---
+- name: Validate XP2P endpoint underlay contract
+  ansible.builtin.assert:
+    that:
+      - xp2p_openwrt_underlay_operation in ['audit', 'apply', 'healthcheck']
+      - xp2p_openwrt_underlay_endpoints | length > 0
+      - xp2p_openwrt_underlay_endpoints | selectattr('id', 'defined') | list | length == xp2p_openwrt_underlay_endpoints | length
+      - xp2p_openwrt_underlay_endpoints | selectattr('address', 'defined') | list | length == xp2p_openwrt_underlay_endpoints | length
+      - xp2p_openwrt_underlay_lookup_table == 'main'
+
+- name: Audit reserved XP2P endpoint underlay priorities
+  ansible.builtin.raw: |
+    set -eu
+    priority='{{ xp2p_openwrt_underlay_priority_start | int + underlay_index }}'
+    destination='{{ item.address }}/32'
+    existing="$(ip -4 rule show priority "$priority" 2>/dev/null || true)"
+    if [ -n "$existing" ] && ! printf '%s\n' "$existing" | grep -F "to $destination lookup {{ xp2p_openwrt_underlay_lookup_table }}" >/dev/null; then
+      echo "priority $priority is owned by an unrelated rule: $existing" >&2
+      exit 1
+    fi
+  loop: "{{ xp2p_openwrt_underlay_endpoints }}"
+  loop_control:
+    index_var: underlay_index
+    label: "{{ item.id }} {{ item.address }}"
+  changed_when: false
+
+- name: Persist and activate narrow XP2P endpoint underlay rules
+  ansible.builtin.raw: |
+    set -eu
+    section='xp2p_underlay_{{ item.id | regex_replace('[^a-zA-Z0-9_]', '_') }}'
+    priority='{{ xp2p_openwrt_underlay_priority_start | int + underlay_index }}'
+    destination='{{ item.address }}/32'
+    changed=false
+    [ "$(uci -q get "network.${section}")" = rule ] || { uci set "network.${section}=rule"; changed=true; }
+    [ "$(uci -q get "network.${section}.dest")" = "$destination" ] || { uci set "network.${section}.dest=$destination"; changed=true; }
+    [ "$(uci -q get "network.${section}.lookup")" = '{{ xp2p_openwrt_underlay_lookup_table }}' ] || { uci set "network.${section}.lookup={{ xp2p_openwrt_underlay_lookup_table }}"; changed=true; }
+    [ "$(uci -q get "network.${section}.priority")" = "$priority" ] || { uci set "network.${section}.priority=$priority"; changed=true; }
+    if ! ip -4 rule show priority "$priority" | grep -F "to $destination lookup {{ xp2p_openwrt_underlay_lookup_table }}" >/dev/null; then
+      ip -4 rule add priority "$priority" to "$destination" lookup '{{ xp2p_openwrt_underlay_lookup_table }}'
+      changed=true
+    fi
+    [ "$changed" = false ] || echo changed=true
+  loop: "{{ xp2p_openwrt_underlay_endpoints }}"
+  loop_control:
+    index_var: underlay_index
+    label: "{{ item.id }} {{ item.address }}"
+  register: xp2p_openwrt_underlay_apply_results
+  changed_when: "'changed=true' in xp2p_openwrt_underlay_apply_results.stdout"
+  when: xp2p_openwrt_underlay_operation == 'apply'
+
+- name: Commit modeled XP2P endpoint underlay rules
+  ansible.builtin.raw: uci commit network
+  changed_when: xp2p_openwrt_underlay_apply_results is changed
+  when: xp2p_openwrt_underlay_operation == 'apply'
+
+- name: Verify XP2P endpoint underlay rule and effective route
+  ansible.builtin.raw: |
+    set -eu
+    priority='{{ xp2p_openwrt_underlay_priority_start | int + underlay_index }}'
+    destination='{{ item.address }}/32'
+    ip -4 rule show priority "$priority" | grep -F "to $destination lookup {{ xp2p_openwrt_underlay_lookup_table }}" >/dev/null
+    route="$(ip -4 route get '{{ item.address }}')"
+    printf '%s\n' "$route" | grep -F 'dev sb-tun0' >/dev/null && exit 1
+    printf '%s\n' "$route"
+  loop: "{{ xp2p_openwrt_underlay_endpoints }}"
+  loop_control:
+    index_var: underlay_index
+    label: "{{ item.id }} {{ item.address }}"
+  changed_when: false
+  when: xp2p_openwrt_underlay_operation in ['apply', 'healthcheck']

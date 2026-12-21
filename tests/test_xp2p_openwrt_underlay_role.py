@@ -1,0 +1,16 @@
+from pathlib import Path
+
+
+TASKS = (Path(__file__).parents[1] / "roles/xp2p_openwrt_underlay/tasks/main.yml").read_text(encoding="utf-8")
+
+
+def test_underlay_is_persistent_and_uses_targeted_live_rules():
+    assert 'uci set "network.${section}=rule"' in TASKS
+    assert "ip -4 rule add priority" in TASKS
+    assert "uci commit network" in TASKS
+    assert "/etc/init.d/network" not in TASKS
+    assert "/etc/init.d/firewall" not in TASKS
+
+
+def test_underlay_refuses_unrelated_priority_owners():
+    assert "is owned by an unrelated rule" in TASKS

@@ -101,7 +101,8 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
         raise AnsibleFilterError("traffic_policies must not be empty")
 
     endpoint_ips: list[str] = []
-    for transport in catalog.values():
+    underlay_endpoints: list[dict[str, str]] = []
+    for transport_id, transport in catalog.items():
         endpoint = transport.get("endpoint", {})
         if isinstance(endpoint, dict) and endpoint.get("address"):
             address = str(endpoint["address"])
@@ -111,6 +112,7 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
                 raise AnsibleFilterError(f"transport endpoint address is invalid: {address}") from exc
             if address not in endpoint_ips:
                 endpoint_ips.append(address)
+                underlay_endpoints.append({"id": transport_id, "address": address})
 
     direct_cidrs = list(source.get("direct_cidrs", []))
     if not all(isinstance(item, str) and item for item in direct_cidrs):
@@ -222,6 +224,7 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
         "policy_candidates": policy_candidates,
         "transport_catalog": catalog,
         "endpoint_ips": endpoint_ips,
+        "underlay_endpoints": underlay_endpoints,
     }
 
 

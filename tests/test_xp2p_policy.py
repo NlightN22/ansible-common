@@ -57,6 +57,10 @@ def test_plan_renders_independent_policy_and_probe_rules():
     assert rules[-1]["outboundTag"] == "direct"
     assert plan["policy_candidates"]["ru"] == ["proxy-edge-a", "proxy-edge-b", "direct"]
     assert plan["outbounds_fragment"]["outbounds"][0]["protocol"] == "blackhole"
+    assert plan["underlay_endpoints"] == [
+        {"id": "edge_a", "address": "192.0.2.10"},
+        {"id": "edge_b", "address": "198.51.100.20"},
+    ]
 
 
 def test_plan_requires_explicit_direct_terminal_fallback():
