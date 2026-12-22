@@ -53,7 +53,7 @@ if [ "$action" = preflight ]; then
     # Record bounded routing evidence, never UCI secrets or full client config.
     all_rules=$(ip -4 rule show)
     routes=$(ip -4 route show table all)
-    jq -n --arg all_rules "$all_rules" --arg routes "$routes" --arg priority "$priority" --arg interface "$interface" --arg ssh_peer "$peer" \
+    jq -M -n --arg all_rules "$all_rules" --arg routes "$routes" --arg priority "$priority" --arg interface "$interface" --arg ssh_peer "$peer" \
         --arg rules "$rules" '{priority:$priority, interface:$interface, ssh_peer:$ssh_peer, live_rules:$rules, all_rules:$all_rules, routes:$routes, router_output_marked:false}'
     exit 0
 fi
