@@ -89,7 +89,7 @@ set_list() {
 commit() {
     [ "$dry" = false ] || return 0
     if [ "$network_changed" = true ]; then uci commit network; fi
-    if [ "$firewall_changed" = true ]; then uci commit firewall; "$firewall_service" reload; fi
+    if [ "$firewall_changed" = true ]; then uci commit firewall; "$firewall_service" reload 1>&2; fi
 }
 restore_interface_routes() {
     # Re-add enabled main-table UCI routes owned by the intercept TUN after
