@@ -79,8 +79,8 @@ preserve TLS SNI without depending on active-WAN DNS. Device/source binding
 alone is insufficient for an alternate LAN gateway.
 
 The active main route and modeled endpoint /32s are reconciled together. The
-netifd default metric is raised to 1000 for directly managed WANs; the selected
-route uses metric 0. Existing endpoint routes at metric 0 are explicitly
+netifd default metric is raised to 1000 plus its uplink priority for directly
+managed WANs; the selected route uses metric 0. Existing endpoint routes at metric 0 are explicitly
 adopted only for destinations declared in the model. It never captures LAN
 traffic or changes fwmark 0x66 / table 100. Public application proxy requirements
 and corporate split DNS are preserved.

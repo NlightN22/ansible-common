@@ -138,7 +138,8 @@ if [ "$action" = select ] || { [ "$action" = audit ] && [ "$#" = 3 ]; }; then
         source=$(printf '%s' "$uplink" | jq -r .source)
         # Keep interface-provided defaults below our selected main route.
         for physical in $(jq -r '.wan_uplinks[] | select(.gateway_from_netifd) | .interface' "$config"); do
-            set_value "network.$physical.metric" 1000
+            base_metric=$(jq -r --arg iface "$physical" '.wan_uplinks[] | select(.interface==$iface and .gateway_from_netifd) | 1000+.priority' "$config")
+            set_value "network.$physical.metric" "$base_metric"
         done
         route_section mw_active "$iface" 0.0.0.0/0 "$via" main 0 unicast "$source"
         if [ "$dry" = false ]; then

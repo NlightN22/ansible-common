@@ -115,10 +115,5 @@
     - multiwan_deploy_needed
 
 - name: Verify existing multi-WAN recovery without repairs
-  ansible.builtin.raw: |
-    set -eu
-    /etc/init.d/openwrt-multiwan enabled
-    /etc/init.d/openwrt-multiwan running
-    jq -e '.active != "" and .health[.active].healthy and .route_apply_ok' /var/run/openwrt-multiwan/state.json
-  changed_when: false
+  ansible.builtin.include_tasks: healthcheck.yml
   when: openwrt_multiwan_operation in ['apply', 'healthcheck']

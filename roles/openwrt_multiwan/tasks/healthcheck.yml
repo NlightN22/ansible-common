@@ -1,0 +1,18 @@
+---
+- name: Verify existing multi-WAN recovery without repairs
+  ansible.builtin.raw: |
+    set -eu
+    /etc/init.d/openwrt-multiwan enabled
+    /etc/init.d/openwrt-multiwan running
+    now="$(cut -d. -f1 /proc/uptime)"
+    jq -M -e --argjson now "$now" '.active != "" and .health[.active].healthy and .route_apply_ok and
+      ($now - .updated_uptime >= 0 and $now - .updated_uptime < 60)' /var/run/openwrt-multiwan/state.json
+    active="$(jq -r .active /var/run/openwrt-multiwan/state.json)"
+    link="$(/usr/libexec/openwrt-route-control/multiwan resolve /etc/openwrt-multiwan/config.json |
+      jq -c --arg id "$active" '.wan_uplinks[] | select(.id==$id)')"
+    via="$(printf '%s' "$link" | jq -r .via)"
+    device="$(printf '%s' "$link" | jq -r .device)"
+    route="$(ip -4 route show default | awk '!/metric / || /metric 0( |$)/')"
+    test "$(printf '%s\n' "$route" | grep -c .)" = 1
+    printf '%s\n' "$route" | grep -F "via $via dev $device"
+  changed_when: false

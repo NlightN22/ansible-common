@@ -30,7 +30,7 @@
   vars:
     openwrt_rollback_runtime_dir: /tmp/ansible-rollback/multiwan
     openwrt_rollback_persistent_dir: /etc/ansible-rollback/multiwan
-    openwrt_rollback_paths: "{{ ['/etc/config/network', '/etc/config/firewall', '/usr/local/sbin/openwrt-transport-failover'] + (multiwan_artifacts | map(attribute='target') | list) }}"
+    openwrt_rollback_paths: "{{ ['/etc/config/network', '/etc/config/firewall', '/usr/local/sbin/openwrt-transport-failover', '/etc/init.d/openwrt-transport-failover', '/usr/libexec/openwrt-route-control-runtime'] + (multiwan_artifacts | map(attribute='target') | list) }}"
     openwrt_rollback_stop_services: [openwrt-multiwan]
     openwrt_rollback_before_restore_commands:
       - /usr/libexec/openwrt-route-control/multiwan rollback /etc/openwrt-multiwan/config.json
@@ -103,6 +103,10 @@
     that:
       - multiwan_management_check is not unreachable
       - multiwan_management_check.rc | default(1) == 0
+
+- name: Verify selected route and fresh health before canceling rollback
+  ansible.builtin.include_tasks: healthcheck.yml
+  when: openwrt_multiwan_operation == 'apply'
 
 - name: Disarm rollback only after successful path and management verification
   ansible.builtin.include_role:

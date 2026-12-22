@@ -144,6 +144,7 @@ else:sys.exit(2)
     assert 'changed=false' in run('audit', 'primary')
     run('select', 'backup')
     data = json.loads((tmp_path / 'uci.json').read_text())
+    assert data['network.wan.metric'] == '1010'
     assert data['network.mw_active.gateway'] == '192.168.1.1'
     assert data['network.mw_endpoint_0.gateway'] == '192.168.1.1'
     run('select', '')
