@@ -48,6 +48,10 @@
   ansible.builtin.include_tasks: dns_overrides.yml
   when: openwrt_dns_host_overrides | length > 0
 
+- name: Reconcile OpenWrt fw4 DNAT redirects
+  ansible.builtin.include_tasks: firewall_redirects.yml
+  when: openwrt_firewall_redirects | length > 0
+
 - name: Update OpenWrt package index
   ansible.builtin.raw: opkg update
   changed_when: false

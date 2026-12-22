@@ -1,0 +1,22 @@
+---
+- name: Reconcile modeled fw4 DNAT redirects
+  ansible.builtin.raw: |
+    set -eu
+    changed=false
+    put() { [ "$(uci -q get "$1" || true)" = "$2" ] || { uci set "$1=$2"; changed=true; }; }
+    {% for r in openwrt_firewall_redirects %}
+    s='firewall.{{ r.section }}'
+    put "$s" redirect
+    put "$s.name" '{{ r.name | default(r.section) }}'
+    put "$s.target" DNAT
+    put "$s.family" ipv4
+    put "$s.src" '{{ r.src | default("lan") }}'
+    put "$s.proto" '{{ r.proto | default("tcp") }}'
+    put "$s.src_dip" '{{ r.src_dip }}'
+    put "$s.src_dport" '{{ r.src_dport }}'
+    put "$s.dest_ip" '{{ r.dest_ip }}'
+    put "$s.dest_port" '{{ r.dest_port | default(r.src_dport) }}'
+    {% endfor %}
+    if [ "$changed" = true ]; then uci commit firewall; /etc/init.d/firewall reload >/dev/null 2>&1; echo changed; else echo unchanged; fi
+  register: openwrt_firewall_redirects_result
+  changed_when: openwrt_firewall_redirects_result.stdout | trim == 'changed'
