@@ -71,7 +71,7 @@
     #!/bin/sh
     # Managed by ansible-common openwrt_reverse_ssh. autossh runs this in place
     # of ssh. The hub key is restricted to one forced command that only frees
-    # this router's own loopback listener when a dead session still holds it.
+    # the loopback listener of this router when a dead session still holds it.
     /usr/bin/ssh -n -T -o BatchMode=yes -o ConnectTimeout={{ openwrt_reverse_ssh_release_timeout_seconds }} -o ServerAliveInterval=5 -o ServerAliveCountMax=2 -i {{ openwrt_reverse_ssh_openssh_identity_file }} -p {{ openwrt_reverse_ssh_server_port }} {{ openwrt_reverse_ssh_server_user }}@{{ openwrt_reverse_ssh_server_host }} {{ openwrt_reverse_ssh_hub_lease_helper }} release {{ openwrt_reverse_ssh_remote_bind_address }} {{ openwrt_reverse_ssh_remote_port }} >/dev/null 2>&1 || logger -t reverse-ssh-connect stale-listener-release-skipped
     exec /usr/bin/ssh "$@"
     CONNECTOR
