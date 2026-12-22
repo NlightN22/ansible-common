@@ -140,15 +140,21 @@
 - name: Start or reconcile autossh service
   ansible.builtin.raw: |
     if [ '{{ (openwrt_reverse_ssh_autossh_config.changed or (openwrt_reverse_ssh_connector.changed | default(false))) | bool | lower }}' = true ]; then
-      # Ansible may be connected through this very tunnel: restart detached.
-      ( sleep 2; /etc/init.d/autossh restart ) </dev/null >/dev/null 2>&1 &
-      echo changed
-    elif pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' >/dev/null; then
-      echo unchanged
+      restart=true
+    elif pid="$(pgrep -f '[/]usr/sbin/autossh .*{{ openwrt_reverse_ssh_remote_port }}' | head -n 1)" && [ -n "$pid" ]; then
+      # A running autossh keeps the AUTOSSH_PATH it started with.
+      if tr '\0' '\n' < "/proc/$pid/environ" | grep -qx 'AUTOSSH_PATH={{ openwrt_reverse_ssh_connector_path if openwrt_reverse_ssh_release_stale_listener | bool else '/usr/bin/ssh' }}'; then
+        echo unchanged
+        exit 0
+      fi
+      restart=true
     else
-      /etc/init.d/autossh start
-      echo changed
+      restart=true
     fi
+    # Ansible may be connected through this very tunnel: restart detached and
+    # immune to the SIGHUP sent when this SSH session closes.
+    nohup sh -c 'sleep 2; /etc/init.d/autossh restart' </dev/null >/dev/null 2>&1 &
+    echo changed
   register: openwrt_reverse_ssh_autossh_reconcile
   changed_when: openwrt_reverse_ssh_autossh_reconcile.stdout | trim == 'changed'
 
