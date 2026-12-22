@@ -48,8 +48,12 @@
       # Managed by ansible-common reverse_ssh_hub_lease.
       ClientAliveInterval {{ reverse_ssh_hub_lease_client_alive_interval }}
       ClientAliveCountMax {{ reverse_ssh_hub_lease_client_alive_count_max }}
-    validate: /usr/sbin/sshd -t -f /etc/ssh/sshd_config
   register: reverse_ssh_hub_lease_sshd_dropin
+
+- name: Validate sshd configuration with keepalive drop-in
+  ansible.builtin.command: /usr/sbin/sshd -t
+  changed_when: false
+  when: reverse_ssh_hub_lease_sshd_dropin.changed
 
 - name: Reload sshd after keepalive change
   ansible.builtin.systemd:
