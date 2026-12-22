@@ -47,7 +47,7 @@ if [ "$action" = rollback ]; then
     exit 0
 fi
 # A single controller lock serializes operations; audit never calls uci set/ip add.
-changed=false dry=false
+changed=false runtime_changed=false dry=false
 [ "$action" != audit ] || dry=true
 get() { uci -q get "$1" 2>/dev/null || true; }
 route_matches() {
@@ -80,6 +80,54 @@ set_value() {
         changed=true
         [ "$dry" = true ] || uci set "$1=$2"
     fi
+}
+normalized_rules() {
+    ip -4 rule show priority "$1" | sed 's/^[0-9][0-9]*:[[:space:]]*//;s/[[:space:]][[:space:]]*/ /g;s/[[:space:]]*$//'
+}
+rule_text() {
+    printf 'from %s to %s' "${1:-all}" "${2%/32}"
+    [ -z "$3" ] || printf ' iif %s' "$3"
+    printf ' lookup %s' "$4"
+}
+rule_command() {
+    local verb=$1 pref=$2 from=$3 target=$4 iif=$5 lookup=$6
+    set -- priority "$pref"
+    [ -z "$from" ] || set -- "$@" from "$from"
+    set -- "$@" to "$target"
+    [ -z "$iif" ] || set -- "$@" iif "$iif"
+    ip -4 rule "$verb" "$@" lookup "$lookup"
+}
+ensure_rule() {
+    local pref=$1 from=$2 target=$3 iif=$4 lookup=$5 old_from=$6 old_target=$7 old_lookup=$8
+    local desired old='' current line
+    desired=$(rule_text "${from%/32}" "$target" "$iif" "$lookup")
+    if [ -n "$old_target" ] && [ -n "$old_lookup" ]; then
+        old=$(rule_text "${old_from%/32}" "$old_target" "$iif" "$old_lookup")
+    fi
+    current=$(normalized_rules "$pref")
+    # Refuse to remove a foreign rule sharing this priority, even if an owned
+    # UCI section exists. Only exact old/new source-destination tuples qualify.
+    while IFS= read -r line; do
+        [ -z "$line" ] || [ "$line" = "$desired" ] || [ "$line" = "$old" ] || {
+            echo "Unrecognized rule at owned priority $pref" >&2; return 1;
+        }
+    done <<RULES
+$current
+RULES
+    [ "$current" != "$desired" ] || return 0
+    runtime_changed=true
+    [ "$dry" = false ] || return 0
+    if ! normalized_rules "$pref" | grep -qxF "$desired"; then
+        rule_command add "$pref" "$from" "$target" "$iif" "$lookup"
+    fi
+    if [ -n "$old" ] && [ "$old" != "$desired" ]; then
+        while normalized_rules "$pref" | grep -qxF "$old"; do
+            rule_command del "$pref" "$old_from" "$old_target" "$iif" "$old_lookup"
+        done
+    fi
+    while [ "$(normalized_rules "$pref" | grep -xcF "$desired")" -gt 1 ]; do
+        rule_command del "$pref" "$from" "$target" "$iif" "$lookup"
+    done
 }
 route_section() {
     local section=$1 iface=$2 target=$3 via=$4 table=$5 metric=$6 kind=$7 source=$8
@@ -122,14 +170,11 @@ for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
     if [ -n "$current" ] && [ "$(get "network.$section")" != rule ]; then
         echo "Unowned gateway rule priority $pref" >&2; exit 1
     fi
+    ensure_rule "$pref" '' "$via/32" '' main '' "$(get "network.$section.dest")" "$(get "network.$section.lookup")"
     set_value "network.$section" rule
     set_value "network.$section.dest" "$via/32"
     set_value "network.$section.lookup" main
     set_value "network.$section.priority" "$pref"
-    if [ "$dry" = false ] && ! printf '%s\n' "$current" | grep -F "to $via lookup main" >/dev/null; then
-        [ -z "$current" ] || ip -4 rule del priority "$pref"
-        ip -4 rule add priority "$pref" to "$via/32" lookup main
-    fi
     for pi in $(printf '%s' "$uplink" | jq -r '.probes | to_entries[] | .key'); do
         address=$(printf '%s' "$uplink" | jq -r ".probes[$pi].address")
         pref=$(printf '%s' "$uplink" | jq -r ".probes[$pi].rule_priority")
@@ -140,18 +185,13 @@ for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
         if [ -n "$current" ] && [ "$previous" != rule ]; then
             echo "Unowned probe rule priority $pref" >&2; exit 1
         fi
+        ensure_rule "$pref" "$source/32" "$address/32" lo "$table" "$(get "network.$section.src")" "$(get "network.$section.dest")" "$(get "network.$section.lookup")"
         set_value "network.$section" rule
         set_value "network.$section.src" "$source/32"
         set_value "network.$section.dest" "$address/32"
         set_value "network.$section.in" loopback
         set_value "network.$section.lookup" "$table"
         set_value "network.$section.priority" "$pref"
-        if [ "$dry" = false ]; then
-            if ! printf '%s\n' "$current" | grep -F "from $source to $address iif lo lookup $table" >/dev/null; then
-                [ -z "$current" ] || ip -4 rule del priority "$pref"
-                ip -4 rule add priority "$pref" from "$source/32" to "$address/32" iif lo lookup "$table"
-            fi
-        fi
     done
 done
 if [ "$action" = select ] || { [ "$action" = audit ] && [ "$#" = 3 ]; }; then
@@ -206,4 +246,5 @@ if [ "$action" = select ] || { [ "$action" = audit ] && [ "$#" = 3 ]; }; then
 fi
 if [ "$changed" = true ] && [ "$dry" = false ]; then uci commit network; fi
 # Callers can distinguish a read-only convergence plan from real changes.
+[ "$runtime_changed" != true ] || changed=true
 printf 'changed=%s\n' "$changed"

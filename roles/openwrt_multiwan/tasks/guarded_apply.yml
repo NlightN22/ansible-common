@@ -34,6 +34,8 @@
     openwrt_rollback_stop_services: [openwrt-multiwan]
     openwrt_rollback_before_restore_commands:
       - /usr/libexec/openwrt-route-control/multiwan rollback /etc/openwrt-multiwan/config.json
+      - uci revert network
+      - uci revert firewall
     openwrt_rollback_soft_delay_seconds: 240
     openwrt_rollback_hard_delay_seconds: 180
 

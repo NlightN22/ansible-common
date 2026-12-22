@@ -16,6 +16,7 @@
     set -eu
     for tool in jq curl uci ip ubus sha256sum; do command -v "$tool" >/dev/null; done
     test -z "$(uci changes network)"
+    test -z "$(uci changes firewall)"
     output="$(nft list chain inet fw4 mangle_output)"
     if printf '%s\n' "$output" | grep -E 'mark set|ct mark set' >/dev/null; then
       echo 'Router output marking requires explicit review' >&2; exit 1

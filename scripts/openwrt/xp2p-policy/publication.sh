@@ -23,6 +23,9 @@ publish_policy_decisions() {
     cp "$routing" "$work/rollback.json"
     before=$(sha256sum "$routing" | awk '{print $1}')
     [ "$before" = "$routing_before" ] || return 1
+    # Recheck at the commit boundary, after rendering and any slow probes.
+    if [ -x "${underlay_guard:-/usr/libexec/openwrt-underlay-recovering}" ] &&
+        "${underlay_guard:-/usr/libexec/openwrt-underlay-recovering}"; then return 2; fi
     "$publisher" publish-xray-config "$routing" "$work/candidate.json" || return 1
     published=$(sha256sum "$routing" | awk '{print $1}')
     if ! wait_live; then

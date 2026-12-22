@@ -15,4 +15,11 @@
     route="$(ip -4 route show default | awk '!/metric / || /metric 0( |$)/')"
     test "$(printf '%s\n' "$route" | grep -c .)" = 1
     printf '%s\n' "$route" | grep -F "via $via dev $device"
+    for priority in $(jq -r '.wan_uplinks[] | (.gateway_rule_priority, .probes[].rule_priority)' /etc/openwrt-multiwan/config.json); do
+      test "$(ip -4 rule show priority "$priority" | grep -c .)" = 1
+    done
+  register: multiwan_live_health
+  until: multiwan_live_health.rc == 0
+  retries: 6
+  delay: 2
   changed_when: false

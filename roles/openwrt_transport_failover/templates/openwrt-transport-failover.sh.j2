@@ -1,10 +1,11 @@
 #!/bin/sh
 # Managed by Ansible. Generic OpenWrt transport failover dataplane owner.
 set -u
+underlay_guard="${OPENWRT_UNDERLAY_GUARD:-/usr/libexec/openwrt-underlay-recovering}"
 
 # A bounded underlay transition must not create a new direct-WAN fallback.
-if [ -x /usr/libexec/openwrt-underlay-recovering ] &&
-   /usr/libexec/openwrt-underlay-recovering; then exit 0; fi
+if [ -x "$underlay_guard" ] &&
+   "$underlay_guard"; then exit 0; fi
 
 instance_name='{{ openwrt_transport_failover_intercept_failover_instance_name }}'
 log_tag="$instance_name"
@@ -290,6 +291,8 @@ reconcile_state_with_routing() {
 }
 
 switch_routing_outbound() {
+  if [ -x "$underlay_guard" ] &&
+     "$underlay_guard"; then exit 0; fi
   desired_tag="$1"
   expected_ip="$2"
   probe_urls="$3"
@@ -337,6 +340,8 @@ switch_routing_outbound() {
 }
 
 disable_intercept_rule() {
+  if [ -x "$underlay_guard" ] &&
+     "$underlay_guard"; then exit 0; fi
   intercept_disabled && return 0
   "$route_control_helper" set-intercept disabled
   log "disabled LAN intercept rule ${rule_section}; WAN direct fallback is active"
@@ -418,6 +423,10 @@ fi
 # candidate_healthy may inspect a fallback, but only this block may perform
 # switch_routing_outbound, and only after the required failure/recovery quorum.
 selection="$(select_transport || true)"
+
+# A WAN transition may have started while the probes were running.
+if [ -x "$underlay_guard" ] &&
+     "$underlay_guard"; then exit 0; fi
 
 if [ -z "$selection" ]; then
   [ "$disable_intercept_when_dead" = true ] && disable_intercept_rule

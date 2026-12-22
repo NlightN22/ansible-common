@@ -3,8 +3,9 @@ set -eu
 lib=${POLICY_LIB:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
 [ "$#" = 2 ] || { echo "usage: $0 once|run CONFIG" >&2; exit 2; }
 config=$2
-if [ "$1" = once ] && [ -x /usr/libexec/openwrt-underlay-recovering ] &&
-    /usr/libexec/openwrt-underlay-recovering; then exit 0; fi
+underlay_guard=${OPENWRT_UNDERLAY_GUARD:-/usr/libexec/openwrt-underlay-recovering}
+if [ "$1" = once ] && [ -x "$underlay_guard" ] &&
+    "$underlay_guard"; then exit 0; fi
 if [ "$1" = run ]; then
     while :; do
         "$0" once "$config" || logger -t xp2p-policy 'cycle failed; inspect runtime health state'
@@ -44,6 +45,8 @@ jq --argjson plan "$(cat "$config")" '
 . "$lib/probes.sh"
 . "$lib/publication.sh"
 measure_transports
+if [ -x "$underlay_guard" ] &&
+    "$underlay_guard"; then exit 0; fi
 if [ -f "$state_dir/state.json" ]; then
     cp "$state_dir/state.json" "$work/old.json"
 else
@@ -57,7 +60,11 @@ jq -n --slurpfile plan "$config" --slurpfile state "$work/old.json" \
     '{plan:$plan[0],state:$state[0],health:$health[0],active:$active[0],tun_alive:$tun}' |
     jq -f "$lib/decide.jq" > "$work/decision.json"
 publication_ok=true
-if ! publish_policy_decisions; then
+if publish_policy_decisions; then
+    :
+else
+    result=$?
+    [ "$result" != 2 ] || exit 0
     publication_ok=false
     logger -t xp2p-policy 'scoped publication failed; keeping observed policy selections'
 fi
@@ -66,6 +73,8 @@ if ! ip -4 address show dev "$tun" 2>/dev/null | grep -q 'inet '; then
     jq '.intercept.enabled=false | .intercept.healthy=false' "$work/decision.json" > "$work/recheck"
     mv "$work/recheck" "$work/decision.json"
 fi
+if [ -x "$underlay_guard" ] &&
+    "$underlay_guard"; then exit 0; fi
 mode=$(jq -r 'if .intercept.enabled then "enable" else "disable" end' "$work/decision.json")
 "$control" "$mode" "$config"
 jq --argjson publication_ok "$publication_ok" --slurpfile health "$work/health.json" \
