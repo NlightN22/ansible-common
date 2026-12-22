@@ -1,24 +1,16 @@
 ---
-# Apply a modeled slice of a 3x-ui hub's Xray config through the panel API:
-# outbounds, balancers, observatory and routing rules. Other config is kept.
+# Apply only the modeled Xray routing state of one 3x-ui hub through the
+# panel API (role three_x_ui_hub, operation xray_state). Clients, inbounds,
+# SOCKS and reverse routes are not touched.
 #
 #   three_x_ui_xray_state_model_file  required; root key three_x_ui_xray_state
 #   three_x_ui_panel_url / _username / _password  required (from vault)
 #   three_x_ui_xray_state_operation   check (default) | apply
-#
-# Model shape (each list item keyed by tag/match like scripts/three-x-ui):
-#   three_x_ui_xray_state:
-#     id: sw-smart-entry
-#     outbounds: [...]
-#     balancers: [...]
-#     observatory: {...}
-#     routes: [...]
 - name: Apply modeled 3x-ui Xray state
   hosts: localhost
   gather_facts: false
   vars:
     three_x_ui_xray_state_operation: check
-    three_x_ui_xray_state_cli: "{{ playbook_dir }}/../scripts/three-x-ui"
   tasks:
     - name: Validate operation and inputs
       ansible.builtin.assert:
@@ -35,48 +27,14 @@
         file: "{{ three_x_ui_xray_state_model_file }}"
         name: three_x_ui_xray_state_document
 
-    - name: Create a private spec directory
-      ansible.builtin.tempfile:
-        state: directory
-        suffix: three-x-ui-xray-state
-      register: three_x_ui_xray_state_tmp
-
-    - name: Render and apply the spec
-      block:
-        - name: Render the xray-apply spec
-          ansible.builtin.copy:
-            dest: "{{ three_x_ui_xray_state_tmp.path }}/spec.json"
-            mode: "0600"
-            content: >-
-              {{ three_x_ui_xray_state_document.three_x_ui_xray_state
-                 | dict2items | rejectattr('key', 'equalto', 'id') | items2dict | to_nice_json }}
-          no_log: true
-
-        - name: Dry-run the spec against the live config
-          ansible.builtin.command:
-            argv: ["{{ three_x_ui_xray_state_cli }}", xray-apply, --spec, "{{ three_x_ui_xray_state_tmp.path }}/spec.json", --check]
-          environment: &panel_env
-            THREE_X_UI_PANEL_URL: "{{ three_x_ui_panel_url }}"
-            THREE_X_UI_USERNAME: "{{ three_x_ui_panel_username }}"
-            THREE_X_UI_PASSWORD: "{{ three_x_ui_panel_password }}"
-          register: three_x_ui_xray_state_check
-          changed_when: false
-
-        - name: Show the planned change counters
-          ansible.builtin.debug:
-            msg: "{{ three_x_ui_xray_state_check.stdout | from_json | dict2items | selectattr('value', 'number') | selectattr('value') | items2dict }}"
-
-        - name: Apply the spec and restart Xray when it changed
-          ansible.builtin.command:
-            argv: ["{{ three_x_ui_xray_state_cli }}", xray-apply, --spec, "{{ three_x_ui_xray_state_tmp.path }}/spec.json"]
-          environment: *panel_env
-          register: three_x_ui_xray_state_apply
-          changed_when: (three_x_ui_xray_state_apply.stdout | from_json).changed
-          when:
-            - three_x_ui_xray_state_operation == 'apply'
-            - (three_x_ui_xray_state_check.stdout | from_json).changed
-      always:
-        - name: Remove the rendered spec
-          ansible.builtin.file:
-            path: "{{ three_x_ui_xray_state_tmp.path }}"
-            state: absent
+    - name: Run the role operation
+      ansible.builtin.include_role:
+        name: ansible_common.core.three_x_ui_hub
+        tasks_from: xray_state_apply.yml
+      vars:
+        three_x_ui_hub_xray_state: "{{ three_x_ui_xray_state_document.three_x_ui_xray_state }}"
+        three_x_ui_hub_xray_state_check_only: "{{ three_x_ui_xray_state_operation == 'check' }}"
+        three_x_ui_hub_panel_url: "{{ three_x_ui_panel_url }}"
+        three_x_ui_hub_panel_username: "{{ three_x_ui_panel_username }}"
+        three_x_ui_hub_panel_password: "{{ three_x_ui_panel_password }}"
+        three_x_ui_hub_panel_api_delegate_to: localhost

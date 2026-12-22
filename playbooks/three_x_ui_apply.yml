@@ -31,6 +31,12 @@
       ansible.builtin.include_role:
         name: ansible_common.core.three_x_ui_hub
         tasks_from: apply
+      vars:
+        # Narrow a run with -e '{"three_x_ui_apply_scope": ["clients"]}'.
+        three_x_ui_hub_apply_scope: >-
+          {{ three_x_ui_apply_scope | default(['inbound', 'clients', 'local_socks', 'reverse_routes']
+             + (['xray_state'] if three_x_ui_star.xray_state is defined else [])) }}
+        three_x_ui_hub_xray_state: "{{ three_x_ui_star.xray_state | default({}) }}"
 
 - name: Apply 3x-ui star OpenWrt endpoint and optional routing
   hosts: "{{ three_x_ui_openwrt_hosts | default((management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt') }}"
@@ -75,6 +81,12 @@
     - name: Skip OpenWrt hosts outside selected 3x-ui star client scope
       ansible.builtin.meta: end_host
       when: three_x_ui_openwrt_client_model | length == 0
+
+    - name: Skip OpenWrt endpoints when the run is narrowed away from clients
+      ansible.builtin.meta: end_host
+      when:
+        - three_x_ui_apply_scope is defined
+        - "'clients' not in three_x_ui_apply_scope"
 
   tasks:
     - name: Require explicit confirmation for 3x-ui OpenWrt endpoint changes

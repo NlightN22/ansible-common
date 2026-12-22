@@ -1,0 +1,60 @@
+---
+# Apply a modeled slice of the hub Xray config (outbounds, balancers,
+# observatory, routes) through the panel API with scripts/three-x-ui.
+# Other config is kept. Dry-run first; apply only when it reports changes.
+- name: Validate modeled Xray state
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_hub_xray_state is mapping
+      - three_x_ui_hub_xray_state | length > 0
+      - three_x_ui_hub_xray_state.keys() | difference(['id', 'outbounds', 'balancers', 'observatory', 'routes']) | length == 0
+    fail_msg: "three_x_ui_hub_xray_state may contain id, outbounds, balancers, observatory and routes."
+
+- name: Create a private Xray state spec directory
+  ansible.builtin.tempfile:
+    state: directory
+    suffix: three-x-ui-xray-state
+  register: three_x_ui_hub_xray_state_tmp
+  delegate_to: "{{ three_x_ui_hub_panel_api_delegate_to }}"
+
+- name: Render, check and apply the Xray state
+  vars:
+    three_x_ui_hub_xray_state_cli: "{{ role_path }}/../../scripts/three-x-ui"
+    three_x_ui_hub_xray_state_spec: "{{ three_x_ui_hub_xray_state_tmp.path }}/spec.json"
+  delegate_to: "{{ three_x_ui_hub_panel_api_delegate_to }}"
+  environment:
+    THREE_X_UI_PANEL_URL: "{{ three_x_ui_hub_panel_url }}"
+    THREE_X_UI_USERNAME: "{{ three_x_ui_hub_panel_username }}"
+    THREE_X_UI_PASSWORD: "{{ three_x_ui_hub_panel_password }}"
+  block:
+    - name: Render the xray-apply spec
+      ansible.builtin.copy:
+        dest: "{{ three_x_ui_hub_xray_state_spec }}"
+        mode: "0600"
+        content: "{{ three_x_ui_hub_xray_state | dict2items | rejectattr('key', 'equalto', 'id') | items2dict | to_nice_json }}"
+      no_log: true
+
+    - name: Dry-run the Xray state against the live config
+      ansible.builtin.command:
+        argv: ["{{ three_x_ui_hub_xray_state_cli }}", xray-apply, --spec, "{{ three_x_ui_hub_xray_state_spec }}", --check]
+      register: three_x_ui_hub_xray_state_plan
+      changed_when: false
+
+    - name: Show planned Xray state changes
+      ansible.builtin.debug:
+        msg: "{{ three_x_ui_hub_xray_state_plan.stdout | from_json | dict2items | selectattr('value', 'number') | selectattr('value') | items2dict }}"
+
+    - name: Apply the Xray state and restart Xray when it changed
+      ansible.builtin.command:
+        argv: ["{{ three_x_ui_hub_xray_state_cli }}", xray-apply, --spec, "{{ three_x_ui_hub_xray_state_spec }}"]
+      register: three_x_ui_hub_xray_state_result
+      changed_when: (three_x_ui_hub_xray_state_result.stdout | from_json).changed
+      when:
+        - not three_x_ui_hub_xray_state_check_only | bool
+        - (three_x_ui_hub_xray_state_plan.stdout | from_json).changed
+  always:
+    - name: Remove the rendered Xray state spec
+      ansible.builtin.file:
+        path: "{{ three_x_ui_hub_xray_state_tmp.path }}"
+        state: absent
+      delegate_to: "{{ three_x_ui_hub_panel_api_delegate_to }}"
