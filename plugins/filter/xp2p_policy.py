@@ -215,7 +215,9 @@ def xp2p_policy_plan(model: Any, transports: Any) -> dict[str, Any]:
     rules.append({
         "type": "field",
         "ruleTag": "secure-policy-final",
-        "network": "tcp,udp",
+        # XP2P 0.3.5 service apply rejects the "network" rule field on some
+        # builds; a full port range matches every TCP/UDP flow the same way.
+        "port": "0-65535",
         "outboundTag": final_tag,
     })
 
