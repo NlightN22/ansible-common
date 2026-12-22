@@ -1,14 +1,14 @@
 ---
 # Apply a modeled slice of the hub Xray config (outbounds, balancers,
-# observatory, routes) through the panel API with scripts/three-x-ui.
+# observatory, routes, dns) through the panel API with scripts/three-x-ui.
 # Other config is kept. Dry-run first; apply only when it reports changes.
 - name: Validate modeled Xray state
   ansible.builtin.assert:
     that:
       - three_x_ui_hub_xray_state is mapping
       - three_x_ui_hub_xray_state | length > 0
-      - three_x_ui_hub_xray_state.keys() | difference(['id', 'outbounds', 'balancers', 'observatory', 'routes']) | length == 0
-    fail_msg: "three_x_ui_hub_xray_state may contain id, outbounds, balancers, observatory and routes."
+      - three_x_ui_hub_xray_state.keys() | difference(['id', 'outbounds', 'balancers', 'observatory', 'routes', 'dns']) | length == 0
+    fail_msg: "three_x_ui_hub_xray_state may contain id, outbounds, balancers, observatory, routes and dns."
 
 - name: Create a private Xray state spec directory
   ansible.builtin.tempfile:
