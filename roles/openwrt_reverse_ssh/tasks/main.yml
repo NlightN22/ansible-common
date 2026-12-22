@@ -151,9 +151,14 @@
     else
       restart=true
     fi
-    # Ansible may be connected through this very tunnel: restart detached and
-    # immune to the SIGHUP sent when this SSH session closes.
-    nohup sh -c 'sleep 2; /etc/init.d/autossh restart' </dev/null >/dev/null 2>&1 &
+    # Ansible may be connected through this very tunnel. dropbear kills the
+    # session process group (nohup does not help, BusyBox has no setsid), so
+    # daemonize a dedicated restart helper with start-stop-daemon.
+    helper='{{ openwrt_reverse_ssh_restart_helper_path }}'
+    printf '#!/bin/sh\n# Managed by ansible-common openwrt_reverse_ssh.\nsleep 2\n/etc/init.d/autossh restart\n' > "$helper.new"
+    chmod 0755 "$helper.new"
+    mv "$helper.new" "$helper"
+    start-stop-daemon -S -b -x "$helper"
     echo changed
   register: openwrt_reverse_ssh_autossh_reconcile
   changed_when: openwrt_reverse_ssh_autossh_reconcile.stdout | trim == 'changed'

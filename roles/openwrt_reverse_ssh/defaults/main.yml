@@ -26,3 +26,4 @@ openwrt_reverse_ssh_server_alive_count_max: 3
 openwrt_reverse_ssh_release_stale_listener: true
 openwrt_reverse_ssh_connector_path: /usr/libexec/reverse-ssh-connect
 openwrt_reverse_ssh_release_timeout_seconds: 10
+openwrt_reverse_ssh_restart_helper_path: /usr/libexec/reverse-ssh-restart

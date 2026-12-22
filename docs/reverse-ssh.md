@@ -54,7 +54,8 @@ Router (`openwrt_reverse_ssh`):
 - `/usr/libexec/reverse-ssh-connect` as the autossh `path`: before each
   connection it asks the hub to release this router's listener, so a reboot
   or WAN change does not wait for the old session to time out;
-- restarts of autossh are detached and followed by `wait_for_connection`,
+- autossh restarts run detached through `start-stop-daemon` and
+  `/usr/libexec/reverse-ssh-restart`, then a raw reachability probe waits,
   because Ansible usually reaches the router through this tunnel.
 
 ## Workflow
