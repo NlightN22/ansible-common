@@ -26,7 +26,12 @@
     fi
     package_path="$(mktemp).ipk"
     trap 'rm -f "$package_path"' EXIT
-    wget -qO "$package_path" '{{ xp2p_package_release_base_url }}/{{ resolved_xp2p_network.package.release }}/{{ xp2p_openwrt_package.asset }}'
+    url='{{ xp2p_package_release_base_url }}/{{ resolved_xp2p_network.package.release }}/{{ xp2p_openwrt_package.asset }}'
+    if command -v curl >/dev/null 2>&1; then
+      curl -fsSL --retry 3 -o "$package_path" "$url"
+    else
+      wget -qO "$package_path" "$url"
+    fi
     printf '%s  %s\n' '{{ xp2p_openwrt_package.sha256 }}' "$package_path" | sha256sum -c -
     opkg install "$package_path"
     xp2p --version 2>&1 | grep -Fq "$version"
