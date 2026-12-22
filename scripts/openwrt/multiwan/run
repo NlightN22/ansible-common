@@ -23,12 +23,20 @@ fi
 case "$mode" in once|probe) ;; *) exit 2 ;; esac
 mkdir -p "$state_dir"
 umask 077
-if ! mkdir "$state_dir/lock" 2>/dev/null; then
+attempt=0
+while ! mkdir "$state_dir/lock" 2>/dev/null; do
+    [ -s "$state_dir/lock/pid" ] || sleep 1
     pid=$(cat "$state_dir/lock/pid" 2>/dev/null || echo 0)
-    [ "$pid" -eq 0 ] || ! kill -0 "$pid" 2>/dev/null || exit 0
-    rm -f "$state_dir/lock/pid"; rmdir "$state_dir/lock" || exit 1
-    mkdir "$state_dir/lock"
-fi
+    if [ "$pid" -ne 0 ] && kill -0 "$pid" 2>/dev/null; then
+        [ "$mode" = probe ] || exit 0
+        attempt=$((attempt+1))
+        [ "$attempt" -lt 20 ] || { echo 'Timed out waiting for the health cycle lock' >&2; exit 1; }
+        sleep 1
+    else
+        rm -f "$state_dir/lock/pid"
+        rmdir "$state_dir/lock" 2>/dev/null || true
+    fi
+done
 echo $$ > "$state_dir/lock/pid"
 work=$(mktemp -d "$state_dir/cycle.XXXXXX")
 trap 'rm -rf "$work"; rm -f "$state_dir/lock/pid"; rmdir "$state_dir/lock"' EXIT

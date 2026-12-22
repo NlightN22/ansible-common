@@ -30,8 +30,9 @@
       --arg routes "$(ip -4 route show table all)" --arg rules "$(ip -4 rule)" \
       --arg ssh_peer "$peer" --arg ssh_path "$path" --arg output "$output" \
       --arg network "$(uci show network | grep -E '^network\.[^.]+\.(proto|gateway|metric)=|^network\.mw_')" \
+      --argjson rollback_armed "$(test -f /tmp/ansible-rollback/multiwan/armed && echo true || echo false)" \
       --arg state "$(cat /var/run/openwrt-multiwan/state.json 2>/dev/null || true)" \
-      '{interfaces:$interfaces,routes:$routes,rules:$rules,ssh_peer:$ssh_peer,ssh_path:$ssh_path,output:$output,network:$network,state:$state}'
+      '{interfaces:$interfaces,routes:$routes,rules:$rules,ssh_peer:$ssh_peer,ssh_path:$ssh_path,output:$output,network:$network,state:$state,rollback_armed:$rollback_armed}'
   register: multiwan_observation
   changed_when: false
 
@@ -107,6 +108,25 @@
       uplinks: "{{ multiwan_plan.wan_uplinks | map(attribute='id') | list }}"
       ssh_path: "{{ multiwan_observed.ssh_path }}"
       route_and_rule_evidence: "{{ multiwan_observed.routes ~ '\n' ~ multiwan_observed.rules }}"
+
+- name: Validate a still-armed earlier activation before resuming deployment
+  ansible.builtin.include_tasks: healthcheck.yml
+  when:
+    - openwrt_multiwan_operation in ['bootstrap', 'apply']
+    - multiwan_deploy_needed
+    - multiwan_observed.rollback_armed
+
+- name: Finalize a verified earlier activation before taking new rollback snapshots
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_rollback
+    tasks_from: cancel
+  vars:
+    openwrt_rollback_runtime_dir: /tmp/ansible-rollback/multiwan
+    openwrt_rollback_persistent_dir: /etc/ansible-rollback/multiwan
+  when:
+    - openwrt_multiwan_operation in ['bootstrap', 'apply']
+    - multiwan_deploy_needed
+    - multiwan_observed.rollback_armed
 
 - name: Bootstrap or apply with external recovery and persistent rollback
   ansible.builtin.include_tasks: guarded_apply.yml

@@ -240,3 +240,25 @@ def test_rendered_artifact_publication_has_valid_shell_syntax(is_shell):
     command = environment.from_string(tasks[1]['ansible.builtin.raw']).render(
         multiwan_artifact={'target': '/usr/libexec/test', 'shell': is_shell})
     subprocess.run(['sh', '-n'], input=command.encode(), check=True)
+
+
+def test_explicit_probe_waits_for_controller_lock_and_returns_json(tmp_path):
+    import os
+    config = tmp_path / 'config.json'
+    config.write_text(json.dumps(load('openwrt_multiwan').multiwan_plan(MODEL, 'router', OBSERVED)))
+    owner = tmp_path / 'owner';owner.write_text('#!/bin/sh\n[ "$1" != resolve ] || cat "$2"\n');owner.chmod(0o755)
+    bindir = tmp_path / 'bin';bindir.mkdir()
+    curl = bindir / 'curl';curl.write_text('#!/bin/sh\nprintf 200\n');curl.chmod(0o755)
+    state = tmp_path / 'state';lock = state / 'lock';lock.mkdir(parents=True)
+    (lock / 'pid').write_text(str(os.getpid()))
+    env = dict(os.environ, PATH=str(bindir) + ':' + os.environ['PATH'],
+               MULTIWAN_ROUTE_OWNER=str(owner), MULTIWAN_STATE_DIR=str(state))
+    process = subprocess.Popen([str(ROOT / 'scripts/openwrt/multiwan/run'), 'probe', str(config)],
+                               env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+    try:
+        with pytest.raises(subprocess.TimeoutExpired): process.wait(timeout=0.25)
+    finally:
+        (lock / 'pid').unlink();lock.rmdir()
+    stdout, stderr = process.communicate(timeout=10)
+    assert process.returncode == 0, stderr
+    assert all(link['healthy'] for link in json.loads(stdout).values())
