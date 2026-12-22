@@ -44,6 +44,10 @@
   ansible.builtin.include_tasks: lan.yml
   when: openwrt_lan_ipaddr | length > 0
 
+- name: Reconcile OpenWrt dnsmasq host overrides
+  ansible.builtin.include_tasks: dns_overrides.yml
+  when: openwrt_dns_host_overrides | length > 0
+
 - name: Update OpenWrt package index
   ansible.builtin.raw: opkg update
   changed_when: false

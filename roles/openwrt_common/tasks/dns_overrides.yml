@@ -1,0 +1,14 @@
+---
+- name: Reconcile modeled dnsmasq host overrides
+  ansible.builtin.raw: |
+    set -eu
+    changed=false
+    {% for item in openwrt_dns_host_overrides %}
+    section='ansible_dns_{{ item.name | regex_replace("[^A-Za-z0-9]", "_") }}'
+    if [ "$(uci -q get "dhcp.$section" || true)" != domain ]; then uci set "dhcp.$section=domain"; changed=true; fi
+    [ "$(uci -q get "dhcp.$section.name" || true)" = '{{ item.name }}' ] || { uci set "dhcp.$section.name={{ item.name }}"; changed=true; }
+    [ "$(uci -q get "dhcp.$section.ip" || true)" = '{{ item.ip }}' ] || { uci set "dhcp.$section.ip={{ item.ip }}"; changed=true; }
+    {% endfor %}
+    if [ "$changed" = true ]; then uci commit dhcp; /etc/init.d/dnsmasq reload >/dev/null 2>&1; echo changed; else echo unchanged; fi
+  register: openwrt_dns_overrides
+  changed_when: openwrt_dns_overrides.stdout | trim == 'changed'

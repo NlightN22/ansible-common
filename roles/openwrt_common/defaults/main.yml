@@ -17,3 +17,5 @@ openwrt_service_nofile_limit: 0
 # Optional LAN interface address in CIDR form, for example 192.168.10.1/24.
 openwrt_lan_interface: lan
 openwrt_lan_ipaddr: ""
+# Optional dnsmasq host overrides: [{name: host.example, ip: 192.0.2.1}]
+openwrt_dns_host_overrides: []
