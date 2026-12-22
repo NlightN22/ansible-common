@@ -40,6 +40,10 @@
       or ('timezone=' ~ openwrt_posix_timezone) not in openwrt_current_timezone.stdout
   changed_when: true
 
+- name: Reconcile OpenWrt LAN address
+  ansible.builtin.include_tasks: lan.yml
+  when: openwrt_lan_ipaddr | length > 0
+
 - name: Update OpenWrt package index
   ansible.builtin.raw: opkg update
   changed_when: false

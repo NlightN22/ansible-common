@@ -14,3 +14,6 @@ openwrt_manage_healthcheck_script: true
 openwrt_service_name: ""
 openwrt_service_definition_path: "/etc/init.d/{{ openwrt_service_name }}"
 openwrt_service_nofile_limit: 0
+# Optional LAN interface address in CIDR form, for example 192.168.10.1/24.
+openwrt_lan_interface: lan
+openwrt_lan_ipaddr: ""

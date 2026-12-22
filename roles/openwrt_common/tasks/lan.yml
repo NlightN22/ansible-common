@@ -1,0 +1,16 @@
+---
+- name: Reconcile OpenWrt LAN address
+  ansible.builtin.raw: |
+    set -eu
+    iface='{{ openwrt_lan_interface }}'
+    desired='{{ openwrt_lan_ipaddr }}'
+    current="$(uci -q get "network.${iface}.ipaddr" || true)"
+    mask="$(uci -q get "network.${iface}.netmask" || true)"
+    if [ "$current" = "$desired" ] && [ -z "$mask" ]; then echo unchanged; exit 0; fi
+    uci set "network.${iface}.ipaddr=${desired}"
+    uci -q delete "network.${iface}.netmask" || true
+    uci commit network
+    ifup "$iface"
+    echo changed
+  register: openwrt_lan_address
+  changed_when: openwrt_lan_address.stdout | trim == 'changed'
