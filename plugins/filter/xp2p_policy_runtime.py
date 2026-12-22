@@ -64,7 +64,11 @@ def xp2p_policy_runtime(router, plan):
     if result["intercept"]["table"] in (253, 254, 255):
         raise AnsibleFilterError("Intercept may not own a system routing table")
     cidrs = PRIVATE + list(intercept.get("private_cidrs", [])) + list(intercept.get("local_destination_exclusions", []))
-    cidrs += [str(ip_address(address)) + "/32" for address in plan["endpoint_ips"]]
+    # Router-originated XP2P traffic is never marked (LAN source only), so
+    # LAN destinations equal to hub endpoints may opt in to policy steering.
+    steerable = {str(ip_address(a)) for a in intercept.get("steer_endpoint_destinations", [])}
+    cidrs += [str(ip_address(address)) + "/32" for address in plan["endpoint_ips"]
+              if str(ip_address(address)) not in steerable]
     try:
         networks = [ip_network(value, strict=False) for value in cidrs]
         if any(network.version != 4 or network.prefixlen == 0 for network in networks):
