@@ -31,14 +31,16 @@ def multiwan_route_intents(document, host, collected):
             key, value = line.split('=', 1)
             words = shlex.split(value)
             values[key] = words[0] if len(words) == 1 else ''
-    routes = [{'target': 'default', 'table': 'main', 'owner': 'multiwan:' + model['id']}]
+    routes = [{'target': 'default', 'table': 'main', 'metric': metric, 'owner': 'multiwan:' + model['id']}
+              for metric in ['', '0']]
     rules = []
     allowed = {'mw_active'} | {f'mw_endpoint_{i}' for i in range(len(router.get('endpoint_routes', [])))}
     for index, uplink in enumerate(sorted(router['wan_uplinks'], key=lambda u: u['priority'])):
         uid = uplink['id']
         table = str(uplink['table'])
         allowed |= {f'mw_{uid}_probe', f'mw_{uid}_stop', f'mw_{uid}_gateway'}
-        routes.append({'target': 'default', 'table': table, 'owner': 'multiwan:' + model['id']})
+        routes += [{'target': 'default', 'table': table, 'metric': metric, 'owner': 'multiwan:' + model['id']}
+                   for metric in ['10', '32767']]
         gateway_section = 'network.mw_' + uid + '_gateway'
         if gateway_section in values:
             gateway = values.get('network.mw_' + uid + '_probe.gateway', '')
@@ -69,7 +71,8 @@ def multiwan_route_intents(document, host, collected):
     if not found <= allowed:
         raise AnsibleFilterError('Unmodeled multi-WAN sections require an explicit ownership migration')
     routes += [{'target': r['destination'], 'table': 'main', 'owner': 'multiwan:' + model['id']}
-               for r in router.get('endpoint_routes', [])]
+               | {'metric': metric}
+               for r in router.get('endpoint_routes', []) for metric in ['', '0']]
     return {'routes': routes, 'rules': rules}
 
 

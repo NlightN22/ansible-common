@@ -262,3 +262,33 @@ def test_explicit_probe_waits_for_controller_lock_and_returns_json(tmp_path):
     stdout, stderr = process.communicate(timeout=10)
     assert process.returncode == 0, stderr
     assert all(link['healthy'] for link in json.loads(stdout).values())
+
+
+def test_aggregate_audit_preserves_exact_owned_routes_and_parses_uci_route_type():
+    routes = 'default via 1.2.3.1 dev pppoe-wan table 201 metric 10\nunreachable default table 201 metric 32767\n'
+    routes += 'default via 192.168.1.1 dev br-lan table 202 metric 10\nunreachable default table 202 metric 32767\n'
+    routes += '9.9.9.9 via 192.168.1.1 dev br-lan table 202 metric 10\n'
+    uci = "network.mw_primary_probe=route\nnetwork.mw_primary_probe.type='unicast'\nnetwork.mw_primary_probe.interface='wan'\nnetwork.mw_primary_probe.target='0.0.0.0/0'\nnetwork.mw_primary_probe.table='201'\nnetwork.mw_primary_probe.metric='10'\n"
+    uci += "network.mw_primary_stop=route\nnetwork.mw_primary_stop.type='unreachable'\nnetwork.mw_primary_stop.interface='loopback'\nnetwork.mw_primary_stop.target='0.0.0.0/0'\nnetwork.mw_primary_stop.table='201'\nnetwork.mw_primary_stop.metric='32767'\n"
+    intents = load('multiwan_route_intents').multiwan_route_intents({'openwrt_multiwan': MODEL}, 'router', uci)
+    result = load('openwrt_route_control').openwrt_route_control_plan(routes, '', uci,
+        excluded_routes=intents['routes'], excluded_rules=intents['rules'])
+    assert not result['extra_uci_routes']
+    assert [r['target'] for r in result['extra_routes']] == ['9.9.9.9']
+    assert len(result['uci_routes']) == 2
+
+
+def test_controller_commands_keep_original_router_connection_under_delegation():
+    import yaml
+    from jinja2 import Environment
+    tasks = yaml.safe_load((ROOT / 'roles/openwrt_multiwan/tasks/guarded_apply.yml').read_text())
+    context = dict(inventory_hostname='router', ansible_host='127.0.0.1', ansible_port=22,
+                   role_path='/collection/roles/openwrt_multiwan', openwrt_multiwan_backup_root='/backups',
+                   hostvars={'router': {'ansible_host': '192.0.2.10', 'ansible_port': 2222,
+                    'ansible_user': 'root', 'ansible_ssh_private_key_file': '/keys/controller'}})
+    commands = [t['ansible.builtin.command']['argv'] for t in tasks if 'ansible.builtin.command' in t]
+    rendered = [[Environment().from_string(arg).render(**context) for arg in argv] for argv in commands]
+    backup, check = rendered
+    assert backup[backup.index('--address')+1] == '192.0.2.10'
+    assert backup[backup.index('--port')+1] == '2222'
+    assert 'root@192.0.2.10' in check and '2222' in check

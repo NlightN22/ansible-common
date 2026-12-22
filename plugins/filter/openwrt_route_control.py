@@ -119,6 +119,10 @@ def _parse_route_line(line: str) -> dict[str, str]:
     tokens = shell_split(line)
     if not tokens:
         return {}
+    if tokens[0] in {"unreachable", "blackhole", "prohibit", "throw"}:
+        tokens = tokens[1:]
+    if not tokens:
+        return {}
     route = {"target": _target(tokens[0]), "table": "main", "via": "", "dev": "", "metric": "", "proto": "", "scope": ""}
     index = 1
     while index < len(tokens):
@@ -161,7 +165,7 @@ def _uci_sections(uci_stdout: str) -> dict[str, dict[str, str]]:
         key, value = line.split("=", 1)
         parts = key.split(".")
         if len(parts) == 2:
-            sections.setdefault(parts[1], {})["type"] = _clean(value)
+            sections.setdefault(parts[1], {})["__section_type"] = _clean(value)
         elif len(parts) >= 3:
             sections.setdefault(parts[1], {})[parts[2]] = _clean(value)
     return sections
@@ -170,7 +174,7 @@ def _uci_sections(uci_stdout: str) -> dict[str, dict[str, str]]:
 def _parse_uci_routes(uci_stdout: str) -> list[dict[str, str]]:
     routes = []
     for section, data in _uci_sections(uci_stdout).items():
-        if data.get("type") != "route" or data.get("disabled") == "1":
+        if data.get("__section_type") != "route" or data.get("disabled") == "1":
             continue
         routes.append(
             {
@@ -188,7 +192,7 @@ def _parse_uci_routes(uci_stdout: str) -> list[dict[str, str]]:
 def _parse_uci_rules(uci_stdout: str) -> list[dict[str, str]]:
     rules = []
     for section, data in _uci_sections(uci_stdout).items():
-        if data.get("type") != "rule" or data.get("disabled") == "1":
+        if data.get("__section_type") != "rule" or data.get("disabled") == "1":
             continue
         rules.append(
             {
