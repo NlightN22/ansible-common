@@ -64,8 +64,19 @@
       when: not reverse_ssh_client.active or reverse_ssh_client.public_key | length == 0
 
     - name: Wait until the client is reachable after hub authorization
-      ansible.builtin.wait_for_connection:
-        timeout: 180
+      # OpenWrt has no Python, so probe with raw instead of wait_for_connection.
+      ansible.builtin.raw: "true"
+      register: reverse_ssh_client_reachable
+      until: reverse_ssh_client_reachable is not unreachable and reverse_ssh_client_reachable.rc == 0
+      retries: 18
+      delay: 10
+      ignore_unreachable: true
+      changed_when: false
+
+    - name: Fail when the client never became reachable
+      ansible.builtin.fail:
+        msg: "{{ inventory_hostname }} is unreachable through its reverse SSH listener."
+      when: reverse_ssh_client_reachable is unreachable or reverse_ssh_client_reachable.rc | default(1) != 0
 
     - name: Converge router autossh tunnel
       ansible.builtin.include_role:

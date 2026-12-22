@@ -158,10 +158,22 @@
   changed_when: openwrt_reverse_ssh_autossh_reconcile.stdout | trim == 'changed'
 
 - name: Wait for the management connection after an autossh restart
-  ansible.builtin.wait_for_connection:
-    delay: 10
-    timeout: 180
+  # OpenWrt has no Python, so probe with raw instead of wait_for_connection.
+  ansible.builtin.raw: "true"
+  register: openwrt_reverse_ssh_reconnect
+  until: openwrt_reverse_ssh_reconnect is not unreachable and openwrt_reverse_ssh_reconnect.rc == 0
+  retries: 18
+  delay: 10
+  ignore_unreachable: true
+  changed_when: false
   when: openwrt_reverse_ssh_autossh_reconcile.changed
+
+- name: Fail when the router did not come back after the autossh restart
+  ansible.builtin.fail:
+    msg: "Router is unreachable after the autossh restart."
+  when:
+    - openwrt_reverse_ssh_autossh_reconcile.changed
+    - openwrt_reverse_ssh_reconnect is unreachable or openwrt_reverse_ssh_reconnect.rc | default(1) != 0
 
 - name: Verify autossh and reverse forwarding process
   ansible.builtin.raw: |
