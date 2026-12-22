@@ -72,6 +72,16 @@ def xp2p_policy_runtime(router, plan):
         result["intercept"]["private_cidrs"] = sorted(set(str(network) for network in networks))
     except ValueError:
         raise AnsibleFilterError("Intercept exclusions must be bounded IPv4 networks") from None
+    routed = []
+    for value in intercept.get("routed_cidrs", []):
+        try:
+            network = ip_network(value, strict=False)
+        except ValueError:
+            raise AnsibleFilterError("intercept.routed_cidrs must contain IPv4 networks") from None
+        if network.version != 4 or network.prefixlen == 0 or not network.is_private:
+            raise AnsibleFilterError("intercept.routed_cidrs must be bounded private IPv4 networks")
+        routed.append(str(network))
+    result["intercept"]["routed_cidrs"] = sorted(set(routed))
     seen_hosts = {}
     for transport_id, transport in plan["transport_catalog"].items():
         if transport.get("type") == "wan_direct":
