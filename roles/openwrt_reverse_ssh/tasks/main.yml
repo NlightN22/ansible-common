@@ -75,6 +75,14 @@
         changed=true
       fi
     }
+    # Adopt bootstrap state: drop other instances bound to the same listener.
+    for other in $(uci show autossh 2>/dev/null | sed -n "s/^autossh\.\([^.=]*\)=autossh$/\1/p"); do
+      [ "$other" = "$section" ] && continue
+      if [ "$(uci -q get "autossh.${other}.remoteport" || true)" = '{{ openwrt_reverse_ssh_remote_bind_address }}:{{ openwrt_reverse_ssh_remote_port }}' ]; then
+        uci delete "autossh.${other}"
+        changed=true
+      fi
+    done
     if [ "$(uci -q get "autossh.${section}" || true)" != autossh ]; then
       uci -q delete "autossh.${section}" || true
       uci set "autossh.${section}=autossh"
