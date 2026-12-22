@@ -63,6 +63,30 @@ the UCI-owned table default and missing enabled rule. It never enables a
 UCI-disabled interception rule, changes a system table, or reloads networking.
 A missing TUN leaves the emergency direct-WAN state in place.
 
+## Transport probe contract
+
+A transport model (`models/transports/<id>.yml`) owns its probes; router
+models only reference transports by id, so one probe set serves every router
+that lists the transport as a candidate.
+
+- Use at least three external public services per proxy transport with
+  `probe_policy.required_successes` below the probe count (default quorum
+  2 of 3). Do not make one self-hosted echo service the only evidence: its
+  outage would mark every transport dead at once. A self-hosted echo may be
+  added as an extra quorum member.
+- Probe hostnames must be unique across all transports that a router can
+  measure simultaneously, because the generated `secure-probe-*` rules select
+  the outbound by probe hostname.
+- The hub owner pins the probe hostnames of that hub's transport to `direct`
+  as the first routing rule on the hub, ahead of geoip/geosite, DAT-based and
+  balancer rules. A probe must measure the hub itself, not a downstream path
+  chosen by the hub's implicit routing.
+- With that rule in place `expected_public_ip` is the hub's own egress
+  address. Without it, use only `expected_status` probes for that transport.
+- Hub-side direct rules belong to the hub owner's model and apply workflow;
+  consumers of a shared hub never edit its routing. Every consumer uses the
+  same transport probe set, so probe hostnames and direct rules stay aligned.
+
 ## Native DNS forwarding
 
 Declare forwards on an XP2P client member as `dns_forwards`, or on a policy
