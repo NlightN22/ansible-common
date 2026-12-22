@@ -1,8 +1,13 @@
 ---
+- name: Detect OpenWrt package architecture
+  ansible.builtin.raw: opkg print-architecture | awk '$2 != "all" && $2 != "noarch" { arch = $2 } END { print arch }'
+  register: xp2p_openwrt_arch_probe
+  changed_when: false
+
 - name: Select OpenWrt XP2P package asset
   ansible.builtin.set_fact:
-    xp2p_openwrt_package: "{{ resolved_xp2p_network.package.openwrt_aarch64_generic }}"
-  when: ansible_architecture | default('aarch64_generic') == 'aarch64_generic'
+    xp2p_openwrt_package: >-
+      {{ resolved_xp2p_network.package['openwrt_' ~ (xp2p_openwrt_arch_probe.stdout | trim)] | default(none) }}
 
 - name: Validate OpenWrt XP2P package asset
   ansible.builtin.assert:
