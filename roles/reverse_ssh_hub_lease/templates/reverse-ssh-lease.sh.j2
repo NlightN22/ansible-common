@@ -36,7 +36,8 @@ done
 if ss -H -ltn "sport = :$port" 2>/dev/null | grep -q .; then
   kill -KILL $pids 2>/dev/null || true
 fi
-ss -H -ltn "sport = :$port" 2>/dev/null | grep -q . && {
+if ss -H -ltn "sport = :$port" 2>/dev/null | grep -q .; then
   echo "listener still occupied: $bind_address:$port" >&2
   exit 69
-}
+fi
+exit 0
