@@ -222,6 +222,35 @@ class ThreeXUIClient:
         if not data.get("success"):
             raise ThreeXUIError(f"failed to add client {email}: {data.get('msg', 'unknown error')}")
 
+    def add_vless_client(
+        self,
+        inbound_id: int,
+        email: str,
+        client_id: str,
+        flow: str = "",
+        comment: str = "managed by infra-ansible",
+    ) -> None:
+        now_ms = int(time.time()) * 1000
+        client = {
+            "id": client_id,
+            "flow": flow,
+            "email": email,
+            "enable": True,
+            "expiryTime": 0,
+            "limitIp": 0,
+            "totalGB": 0,
+            "subId": generate_sub_id(),
+            "tgId": "",
+            "reset": 0,
+            "comment": comment,
+            "created_at": now_ms,
+            "updated_at": now_ms,
+        }
+        payload = {"id": inbound_id, "settings": json.dumps({"clients": [client]}, separators=(",", ":"))}
+        data = self._request_json("POST", "/panel/api/inbounds/addClient", json_body=payload)
+        if not data.get("success"):
+            raise ThreeXUIError(f"failed to add client {email}: {data.get('msg', 'unknown error')}")
+
     def update_client_comment(self, inbound_id: int, email: str, comment: str) -> bool:
         inbound = self.get_inbound(inbound_id)
         client = self.find_client(inbound_id, email)

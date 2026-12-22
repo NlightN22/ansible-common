@@ -1,0 +1,40 @@
+---
+# Apply only the modeled Xray routing state of one 3x-ui hub through the
+# panel API (role three_x_ui_hub, operation xray_state). Clients, inbounds,
+# SOCKS and reverse routes are not touched.
+#
+#   three_x_ui_xray_state_model_file  required; root key three_x_ui_xray_state
+#   three_x_ui_panel_url / _username / _password  required (from vault)
+#   three_x_ui_xray_state_operation   check (default) | apply
+- name: Apply modeled 3x-ui Xray state
+  hosts: localhost
+  gather_facts: false
+  vars:
+    three_x_ui_xray_state_operation: check
+  tasks:
+    - name: Validate operation and inputs
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_xray_state_operation in ['check', 'apply']
+          - three_x_ui_xray_state_model_file | default('') | length > 0
+          - three_x_ui_panel_url | default('') | length > 0
+          - three_x_ui_panel_username | default('') | length > 0
+          - three_x_ui_panel_password | default('') | length > 0
+        fail_msg: "Set the model file, panel credentials and operation check|apply."
+
+    - name: Load modeled Xray state
+      ansible.builtin.include_vars:
+        file: "{{ three_x_ui_xray_state_model_file }}"
+        name: three_x_ui_xray_state_document
+
+    - name: Run the role operation
+      ansible.builtin.include_role:
+        name: ansible_common.core.three_x_ui_hub
+        tasks_from: xray_state_apply.yml
+      vars:
+        three_x_ui_hub_xray_state: "{{ three_x_ui_xray_state_document.three_x_ui_xray_state }}"
+        three_x_ui_hub_xray_state_check_only: "{{ three_x_ui_xray_state_operation == 'check' }}"
+        three_x_ui_hub_panel_url: "{{ three_x_ui_panel_url }}"
+        three_x_ui_hub_panel_username: "{{ three_x_ui_panel_username }}"
+        three_x_ui_hub_panel_password: "{{ three_x_ui_panel_password }}"
+        three_x_ui_hub_panel_api_delegate_to: localhost

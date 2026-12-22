@@ -95,3 +95,20 @@ Apply wrappers should keep vault files, concrete model paths, scope selection, a
 ```
 
 The reusable apply role refuses to run unless `wireguard_openwrt_apply_confirm=true` is set.
+
+## 3x-ui hub operations
+
+`playbooks/three_x_ui_apply.yml` applies a hub model as independent
+operations selected by `three_x_ui_apply_scope` (default: all modeled):
+`inbound`, `clients`, `local_socks`, `reverse_routes` and `xray_state`
+(outbounds, balancers, observatory and routing rules from the star model key
+`xray_state`; owned hubs only). Example, clients only:
+
+```sh
+ansible-playbook ansible_common.core.three_x_ui_apply -e three_x_ui_star_id=HUB \
+  -e three_x_ui_apply_enabled=true -e '{"three_x_ui_apply_scope": ["clients"]}'
+```
+
+`playbooks/three_x_ui_xray_state_apply.yml` runs only the `xray_state`
+operation from a standalone model file through the panel API (check by
+default, `-e three_x_ui_xray_state_operation=apply` to change).

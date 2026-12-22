@@ -65,3 +65,9 @@ three_x_ui_hub_management_model:
   management_overrides: {}
 three_x_ui_hub_xp2pdiag_service_name: xp2pdiag
 three_x_ui_hub_xp2pdiag_container_name: xp2pdiag
+# Operations a hub apply may perform. xray_state also needs
+# three_x_ui_hub_xray_state (model slice: outbounds, balancers, observatory,
+# routes) and only runs on owned hubs.
+three_x_ui_hub_apply_scope: [inbound, clients, local_socks, reverse_routes]
+three_x_ui_hub_xray_state: {}
+three_x_ui_hub_xray_state_check_only: false
