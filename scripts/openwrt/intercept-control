@@ -157,7 +157,7 @@ if [ "$action" = apply ] || [ "$dry" = true ]; then
     exclusions=$(printf '%s' "$spec" | jq -r '.private_cidrs[]')
     addresses=$(ip -o -4 address show | awk '{split($4, address, "/"); print address[1] "/32"}')
     gateways=$(ip -4 route show table main | awk '{for(i=1;i<NF;i++) if($i=="via") print $(i+1) "/32"}')
-    connected=$(ip -4 route show table main scope link | awk '$1 ~ /^[0-9]+\./ && $1 != "default" {print $1}')
+    connected=$(ip -4 route show table main scope link | awk -v tun="$interface" '$1 ~ /^[0-9]+\./ && $1 != "default" && $3 != tun {print $1}')
     resolvers=$(awk '/^nameserver / && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2 "/32"}' \
         /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf.auto 2>/dev/null || true)
     wireguard_endpoints=
