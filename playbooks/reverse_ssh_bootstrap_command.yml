@@ -1,0 +1,34 @@
+---
+# Print the one-time router bootstrap command for a modeled client.
+#   reverse_ssh_model_file, reverse_ssh_client_host  required
+- name: Print reverse SSH bootstrap command for one router
+  hosts: localhost
+  gather_facts: false
+  vars:
+    reverse_ssh_bootstrap_ref: main
+  tasks:
+    - name: Load reverse SSH model
+      ansible.builtin.import_tasks: tasks/reverse_ssh/load_model.yml
+
+    - name: Select the requested client
+      ansible.builtin.set_fact:
+        reverse_ssh_client: >-
+          {{ reverse_ssh_model.clients | selectattr('host', 'equalto', reverse_ssh_client_host | mandatory)
+             | first | default(None) }}
+
+    - name: Require client, hub host key and controller key in the model
+      ansible.builtin.assert:
+        that:
+          - reverse_ssh_client is not none
+          - reverse_ssh_model.hub.host_key | length > 0
+          - reverse_ssh_model.controller_public_key | length > 0
+        fail_msg: "Model needs the client entry, hub.host_key and controller_public_key."
+
+    - name: Show the command to run as root on the router
+      ansible.builtin.debug:
+        msg: >-
+          wget -qO- https://raw.githubusercontent.com/NlightN22/ansible-common/{{ reverse_ssh_bootstrap_ref }}/scripts/openwrt/bootstrap-reverse-ssh
+          | sh -s -- start --hub {{ reverse_ssh_model.hub.address }} --hub-port {{ reverse_ssh_model.hub.ssh_port }}
+          --hub-key '{{ reverse_ssh_model.hub.host_key }}'
+          --controller-key '{{ reverse_ssh_model.controller_public_key }}'
+          --remote-port {{ reverse_ssh_client.remote_port }}

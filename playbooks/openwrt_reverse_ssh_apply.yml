@@ -1,4 +1,6 @@
 ---
+# Superseded by reverse_ssh_apply.yml (model-driven hub + routers); kept for
+# consumers that pass openwrt_reverse_ssh_* variables directly.
 - name: Apply persistent OpenWrt reverse SSH tunnel
   hosts: "{{ target_group | mandatory }}"
   gather_facts: false

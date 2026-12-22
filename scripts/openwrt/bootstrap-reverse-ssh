@@ -40,7 +40,7 @@ known_host="$hub"
 [ "$hub_port" = 22 ] || known_host="[$hub]:$hub_port"
 known_hosts='/root/.ssh/known_hosts'
 authorized_keys='/etc/dropbear/authorized_keys'
-service_section="secure_reverse_ssh_${remote_port}"
+service_section="secure_reverse_ssh"
 
 public_key() {
   dropbearkey -y -f "$identity_file" 2>/dev/null | awk '/^ssh-/{print; exit}'

@@ -21,3 +21,8 @@ openwrt_reverse_ssh_autossh_section: secure_reverse_ssh
 openwrt_reverse_ssh_autossh_poll_seconds: 30
 openwrt_reverse_ssh_openssh_identity_file: /root/.ssh/reverse_ssh_ed25519
 openwrt_reverse_ssh_server_alive_count_max: 3
+# autossh runs this connector instead of ssh: it first asks the hub to release
+# a stale listener held by a dead session of this router, then execs ssh.
+openwrt_reverse_ssh_release_stale_listener: true
+openwrt_reverse_ssh_connector_path: /usr/libexec/reverse-ssh-connect
+openwrt_reverse_ssh_release_timeout_seconds: 10

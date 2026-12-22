@@ -1,0 +1,81 @@
+---
+# Model-driven reverse SSH recovery: one model configures the hub and every
+# OpenWrt client. See docs/reverse-ssh.md.
+#
+#   reverse_ssh_model_file  required, path to the environment model
+#   target_group            required, OpenWrt clients to converge
+#   reverse_ssh_scope       all (default) | hub | clients
+- name: Load and validate the reverse SSH model
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Load reverse SSH model
+      ansible.builtin.import_tasks: tasks/reverse_ssh/load_model.yml
+
+    - name: Validate operator scope
+      ansible.builtin.assert:
+        that:
+          - reverse_ssh_scope | default('all') in ['all', 'hub', 'clients']
+          - reverse_ssh_scope | default('all') == 'hub' or (target_group | default('') | length > 0)
+        fail_msg: "Set target_group for client convergence; reverse_ssh_scope is all, hub or clients."
+
+    - name: Expose the modeled hub as a play target
+      ansible.builtin.add_host:
+        name: "{{ reverse_ssh_model.hub.host }}"
+        groups: reverse_ssh_model_hub
+      changed_when: false
+
+- name: Authorize modeled reverse SSH clients on the hub
+  hosts: reverse_ssh_model_hub
+  gather_facts: false
+  become: true
+  tasks:
+    - name: Converge hub keys, lease helper and keepalive
+      ansible.builtin.include_role:
+        name: ansible_common.core.reverse_ssh_hub_lease
+      vars:
+        reverse_ssh_hub_lease_allowed_listeners: >-
+          {{ hostvars['localhost'].reverse_ssh_model.clients
+             | selectattr('active') | selectattr('public_key') | list }}
+      when: hostvars['localhost'].reverse_ssh_scope | default('all') in ['all', 'hub']
+
+- name: Converge modeled OpenWrt reverse SSH clients
+  hosts: "{{ target_group | default('reverse_ssh_no_clients') }}"
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Skip clients when only the hub is in scope
+      ansible.builtin.meta: end_play
+      when: hostvars['localhost'].reverse_ssh_scope | default('all') == 'hub'
+
+    - name: Select this host's modeled client
+      ansible.builtin.set_fact:
+        reverse_ssh_client: >-
+          {{ hostvars['localhost'].reverse_ssh_model.clients
+             | selectattr('host', 'equalto', inventory_hostname) | first | default(None) }}
+
+    - name: Require this host in the reverse SSH model
+      ansible.builtin.assert:
+        that: reverse_ssh_client is not none
+        fail_msg: "{{ inventory_hostname }} is absent from the reverse SSH model."
+
+    - name: Skip inactive or not yet bootstrapped clients
+      ansible.builtin.meta: end_host
+      when: not reverse_ssh_client.active or reverse_ssh_client.public_key | length == 0
+
+    - name: Wait until the client is reachable after hub authorization
+      ansible.builtin.wait_for_connection:
+        timeout: 180
+
+    - name: Converge router autossh tunnel
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_reverse_ssh
+      vars:
+        openwrt_reverse_ssh_server_host: "{{ hostvars['localhost'].reverse_ssh_model.hub.address }}"
+        openwrt_reverse_ssh_server_port: "{{ hostvars['localhost'].reverse_ssh_model.hub.ssh_port }}"
+        openwrt_reverse_ssh_server_user: "{{ hostvars['localhost'].reverse_ssh_model.hub.user }}"
+        openwrt_reverse_ssh_identity_file: "{{ reverse_ssh_client.identity_file }}"
+        openwrt_reverse_ssh_remote_bind_address: "{{ reverse_ssh_client.remote_bind_address }}"
+        openwrt_reverse_ssh_remote_port: "{{ reverse_ssh_client.remote_port }}"
+        openwrt_reverse_ssh_target_host: "{{ reverse_ssh_client.target_host }}"
+        openwrt_reverse_ssh_target_port: "{{ reverse_ssh_client.target_port }}"

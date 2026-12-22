@@ -1,0 +1,63 @@
+---
+# Load and validate one reverse SSH recovery model (docs/reverse-ssh.md).
+# Input: reverse_ssh_model_file. Output: reverse_ssh_model (normalized).
+- name: Require an explicit reverse SSH model file
+  ansible.builtin.assert:
+    that:
+      - reverse_ssh_model_file is defined
+      - reverse_ssh_model_file | length > 0
+    fail_msg: "Set reverse_ssh_model_file to the environment's reverse SSH model."
+
+- name: Load reverse SSH model
+  ansible.builtin.include_vars:
+    file: "{{ reverse_ssh_model_file }}"
+    name: reverse_ssh_model_document
+
+- name: Normalize reverse SSH model
+  ansible.builtin.set_fact:
+    reverse_ssh_model:
+      id: "{{ reverse_ssh_model_document.reverse_ssh_recovery.id }}"
+      controller_public_key: "{{ reverse_ssh_model_document.reverse_ssh_recovery.controller_public_key | default('') }}"
+      hub:
+        host: "{{ reverse_ssh_model_document.reverse_ssh_recovery.hub.host }}"
+        address: "{{ reverse_ssh_model_document.reverse_ssh_recovery.hub.address | default(reverse_ssh_model_document.reverse_ssh_recovery.hub.host) }}"
+        ssh_port: "{{ reverse_ssh_model_document.reverse_ssh_recovery.hub.ssh_port | default(22) | int }}"
+        user: "{{ reverse_ssh_model_document.reverse_ssh_recovery.hub.user | default('root') }}"
+        host_key: "{{ reverse_ssh_model_document.reverse_ssh_recovery.hub.host_key | default('') }}"
+      clients: >-
+        {%- set result = [] -%}
+        {%- for c in reverse_ssh_model_document.reverse_ssh_recovery.clients | default([]) -%}
+        {%- set _ = result.append({
+              'host': c.host,
+              'active': c.active | default(true) | bool,
+              'public_key': c.public_key | default(''),
+              'identity_file': c.identity_file | default('/etc/dropbear/dropbear_ed25519_host_key'),
+              'remote_bind_address': c.remote_bind_address | default('127.0.0.1'),
+              'remote_port': c.remote_port | int,
+              'target_host': c.target_host | default('127.0.0.1'),
+              'target_port': c.target_port | default(22) | int}) -%}
+        {%- endfor -%}
+        {{ result }}
+  delegate_to: localhost
+  run_once: true
+
+- name: Validate reverse SSH model invariants
+  ansible.builtin.assert:
+    that:
+      - reverse_ssh_model.hub.host | length > 0
+      - reverse_ssh_model.hub.ssh_port | int > 0
+      - reverse_ssh_model.clients | length > 0
+      - reverse_ssh_model.clients | map(attribute='host') | unique | length == reverse_ssh_model.clients | length
+      - reverse_ssh_model.clients | map(attribute='remote_port') | unique | length == reverse_ssh_model.clients | length
+      - reverse_ssh_model.clients | rejectattr('remote_bind_address', 'in', ['127.0.0.1', '::1']) | list | length == 0
+      - reverse_ssh_model.clients | selectattr('remote_port', 'lt', 1024) | list | length == 0
+      - reverse_ssh_model.clients | selectattr('remote_port', 'gt', 65535) | list | length == 0
+      - >-
+        reverse_ssh_model.clients | selectattr('public_key') |
+        rejectattr('public_key', 'match', '^ssh-(ed25519|rsa) [A-Za-z0-9+/=]+( .*)?$') | list | length == 0
+    fail_msg: >-
+      Reverse SSH model is invalid: hub host/port are required; client hosts and
+      remote ports must be unique; listeners must be loopback ports 1024-65535;
+      public keys must be single OpenSSH public key lines.
+  delegate_to: localhost
+  run_once: true
