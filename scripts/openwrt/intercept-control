@@ -91,8 +91,22 @@ commit() {
     if [ "$network_changed" = true ]; then uci commit network; fi
     if [ "$firewall_changed" = true ]; then uci commit firewall; "$firewall_service" reload; fi
 }
+restore_interface_routes() {
+    # Re-add enabled main-table UCI routes owned by the intercept TUN after
+    # the client recreates the device (netifd does not replay them).
+    ip link show "$interface" >/dev/null 2>&1 || return 0
+    for section in $(uci show network 2>/dev/null | sed -n 's/^network\.\([^=]*\)=route$/\1/p'); do
+        [ "$(get "network.$section.interface")" = "$interface" ] || continue
+        [ -z "$(get "network.$section.table")" ] || continue
+        [ "$(get "network.$section.disabled")" != 1 ] || continue
+        target=$(get "network.$section.target")
+        case "$target" in ''|0.0.0.0/0|default) continue ;; esac
+        ip -4 route show "$target" dev "$interface" | grep -q . || ip -4 route replace "$target" dev "$interface"
+    done
+}
 reconcile_live() {
     want=$1
+    [ "$dry" = true ] || restore_interface_routes
     current=$(ip -4 rule show priority "$priority")
     if [ "$want" = enable ]; then
         if [ -z "$existing_route" ]; then
