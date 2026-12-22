@@ -8,7 +8,7 @@
       state="$(cat {{ xp2p_client_dns_forward_state_path | default('/etc/xp2p/dns-forward-state.json') | quote }})"
     fi
     servers="$(uci -q get 'dhcp.@dnsmasq[0].server' || true)"
-    jq -n --argjson listing "$listing" --argjson state "$state" --arg servers "$servers" \
+    jq -M -n --argjson listing "$listing" --argjson state "$state" --arg servers "$servers" \
       '{listing:$listing,state:$state,servers:$servers}'
   register: xp2p_client_dns_forward_observed
   changed_when: false
