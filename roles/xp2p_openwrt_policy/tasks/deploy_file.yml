@@ -17,7 +17,9 @@
     set -eu
     stage='/tmp/xp2p-policy-{{ runtime_artifact.target | basename }}.ansible'
     target={{ runtime_artifact.target | quote }}
-    {% if runtime_artifact.shell | default(false) %}sh -n "$stage"{% endif %}
+    {% if runtime_artifact.shell | default(false) %}
+    sh -n "$stage"
+    {% endif %}
     mkdir -p "$(dirname "$target")"
     if [ -f "$target" ] && cmp -s "$stage" "$target"; then
       rm "$stage"
