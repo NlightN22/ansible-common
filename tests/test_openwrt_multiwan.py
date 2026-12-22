@@ -125,8 +125,22 @@ if name=='uci':
   data.pop(args[1],None);store.write_text(json.dumps(data))
  elif op!='commit':sys.exit(2)
 elif name=='ip':
+ routes_file=root/'routes.json';routes=json.loads(routes_file.read_text()) if routes_file.exists() else {}
  if 'show' not in args:
   with (root/'ip.log').open('a') as f:f.write(' '.join(args)+'\\n')
+ if args[1:3]==['route','replace']:
+  words=args[3:];table=words[words.index('table')+1] if 'table' in words else 'main'
+  metric=words[words.index('metric')+1] if 'metric' in words else '0'
+  target=words[1] if words[0]=='unreachable' else words[0];target=target.removesuffix('/32')
+  if words[0]=='unreachable':words[1]=target
+  else:words[0]=target
+  if 'table' in words:
+   i=words.index('table');del words[i:i+2]
+  routes[table+'|'+target+'|'+metric]=' '.join(words);routes_file.write_text(json.dumps(routes))
+ if args[1:3]==['route','show']:
+  table=args[args.index('table')+1];target=args[-1].removesuffix('/32')
+  for key,value in routes.items():
+   if key.startswith(table+'|'+target+'|'):print(value)
 else:sys.exit(2)
 ''')
     mock.chmod(0o755)
@@ -142,6 +156,9 @@ else:sys.exit(2)
     assert not (tmp_path / 'uci.json').exists() and not (tmp_path / 'ip.log').exists()
     run('select', 'primary')
     assert 'changed=false' in run('audit', 'primary')
+    before = (tmp_path / 'ip.log').read_text().count('route replace')
+    run('select', 'primary')
+    assert (tmp_path / 'ip.log').read_text().count('route replace') == before
     run('select', 'backup')
     data = json.loads((tmp_path / 'uci.json').read_text())
     assert data['network.wan.metric'] == '1010'

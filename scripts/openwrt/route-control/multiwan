@@ -50,6 +50,31 @@ fi
 changed=false dry=false
 [ "$action" != audit ] || dry=true
 get() { uci -q get "$1" 2>/dev/null || true; }
+route_matches() {
+    local kind=$1 table=$2 target=$3 via=$4 device=$5 source=$6 metric=$7
+    case "$target" in 0.0.0.0/0) target=default ;; */32) target=${target%/32} ;; esac
+    ip -4 route show table "$table" "$target" 2>/dev/null | awk \
+      -v kind="$kind" -v target="$target" -v via="$via" -v device="$device" -v source="$source" -v metric="$metric" '
+      { type="unicast"; start=1; v=""; d=""; s=""; m="0"; onlink=0;
+        if ($1=="unreachable") {type=$1;start=2}
+        if ($start!=target || type!=kind) next;
+        for (i=start+1;i<=NF;i++) {
+          if ($i=="via") v=$(i+1); if ($i=="dev") d=$(i+1);
+          if ($i=="src") s=$(i+1); if ($i=="metric") m=$(i+1);
+          if ($i=="onlink") onlink=1;
+        }
+        if (m==metric && (kind=="unreachable" || (v==via && d==device && s==source && onlink))) found=1;
+      } END {exit !found}'
+}
+ensure_unicast() {
+    local table=$1 target=$2 via=$3 device=$4 source=$5 metric=$6
+    route_matches unicast "$table" "$target" "$via" "$device" "$source" "$metric" ||
+      ip -4 route replace "$target" via "$via" dev "$device" onlink src "$source" table "$table" metric "$metric"
+}
+ensure_unreachable() {
+    route_matches unreachable "$1" "$2" '' '' '' "$3" ||
+      ip -4 route replace unreachable "$2" table "$1" metric "$3"
+}
 set_value() {
     if [ "$(get "$1")" != "$2" ]; then
         changed=true
@@ -85,10 +110,10 @@ for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
     route_section "mw_${id}_probe" "$iface" 0.0.0.0/0 "$via" "$table" 10 unicast "$source"
     route_section "mw_${id}_stop" loopback 0.0.0.0/0 '' "$table" 32767 unreachable ''
     if [ "$dry" = false ]; then
-        ip -4 route replace unreachable default table "$table" metric 32767
+        ensure_unreachable "$table" default 32767
         # A disconnected device can reject the unicast route; the table then
         # retains an unreachable default rather than falling back to main.
-        ip -4 route replace default via "$via" dev "$device" onlink src "$source" table "$table" metric 10 2>/dev/null || true
+        ensure_unicast "$table" default "$via" "$device" "$source" 10 2>/dev/null || true
     fi
     # Required provider-gateway traffic must bypass LAN interception too.
     section="mw_${id}_gateway"
@@ -143,11 +168,11 @@ if [ "$action" = select ] || { [ "$action" = audit ] && [ "$#" = 3 ]; }; then
         done
         route_section mw_active "$iface" 0.0.0.0/0 "$via" main 0 unicast "$source"
         if [ "$dry" = false ]; then
-            ip -4 route replace default via "$via" dev "$device" onlink src "$source" metric 0
+            ensure_unicast main default "$via" "$device" "$source" 0
         fi
     else
         route_section mw_active loopback 0.0.0.0/0 '' main 0 unreachable ''
-        [ "$dry" = true ] || ip -4 route replace unreachable default metric 0
+        [ "$dry" = true ] || ensure_unreachable main default 0
     fi
     # Remove stale gateway/type fields when selecting an unreachable route.
     if [ -z "$uplink" ] && [ -n "$(get network.mw_active.gateway)" ]; then
@@ -169,13 +194,13 @@ if [ "$action" = select ] || { [ "$action" = audit ] && [ "$#" = 3 ]; }; then
             device=$(printf '%s' "$link" | jq -r .device)
             source=$(printf '%s' "$link" | jq -r .source)
             route_section "mw_endpoint_$ri" "$iface" "$target" "$via" main 0 unicast "$source"
-            [ "$dry" = true ] || ip -4 route replace "$target" via "$via" dev "$device" onlink src "$source" metric 0
+            [ "$dry" = true ] || ensure_unicast main "$target" "$via" "$device" "$source" 0
         else
             route_section "mw_endpoint_$ri" loopback "$target" '' main 0 unreachable ''
             if [ -n "$(get network.mw_endpoint_$ri.gateway)" ]; then
                 changed=true; [ "$dry" = true ] || uci -q delete "network.mw_endpoint_$ri.gateway"
             fi
-            [ "$dry" = true ] || ip -4 route replace unreachable "$target" metric 0
+            [ "$dry" = true ] || ensure_unreachable main "$target" 0
         fi
     done
 fi
