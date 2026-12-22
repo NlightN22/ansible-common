@@ -1,0 +1,4 @@
+#!/bin/sh
+# Detached netifd reconciliation; the caller retains the persistent guard.
+sleep 2
+ubus call network reload

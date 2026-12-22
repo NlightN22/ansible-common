@@ -1,0 +1,4 @@
+---
+openwrt_multiwan_operation: audit
+openwrt_multiwan_backup_root: /var/backups/openwrt-multiwan
+openwrt_multiwan_apply_confirmed: false

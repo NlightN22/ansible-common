@@ -1,0 +1,9 @@
+---
+- name: Project model-owned multi-WAN routes and exact probe rules
+  ansible.builtin.set_fact:
+    route_control_multiwan_intents: "{{ route_control_multiwan_document | ansible_common.core.openwrt_multiwan_route_intents(inventory_hostname, openwrt_route_control_collect.stdout) }}"
+
+- name: Retain multi-WAN ownership during aggregate audit or cleanup
+  ansible.builtin.set_fact:
+    openwrt_route_control_effective_excluded_routes: "{{ openwrt_route_control_effective_excluded_routes + route_control_multiwan_intents.routes }}"
+    openwrt_route_control_effective_excluded_rules: "{{ openwrt_route_control_effective_excluded_rules + route_control_multiwan_intents.rules }}"

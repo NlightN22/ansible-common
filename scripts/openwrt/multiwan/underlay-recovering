@@ -1,0 +1,7 @@
+#!/bin/sh
+# No model/state means the existing overlay behavior is unchanged.
+state=${MULTIWAN_STATE_FILE:-/var/run/openwrt-multiwan/state.json}
+[ -r "$state" ] || exit 1
+until=$(jq -r '.grace_until // 0' "$state" 2>/dev/null) || exit 1
+now=$(cut -d. -f1 /proc/uptime)
+[ "$until" -gt "$now" ] 2>/dev/null

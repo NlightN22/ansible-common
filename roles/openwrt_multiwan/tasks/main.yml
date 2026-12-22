@@ -1,0 +1,124 @@
+---
+- name: Require an explicit model and supported operation
+  ansible.builtin.assert:
+    that:
+      - openwrt_multiwan_model_file | default('') | length > 0
+      - openwrt_multiwan_operation in ['audit', 'bootstrap', 'apply', 'healthcheck']
+      - openwrt_multiwan_operation in ['audit', 'healthcheck'] or openwrt_multiwan_apply_confirmed | bool
+
+- name: Load the selected multi-WAN model
+  ansible.builtin.include_vars:
+    file: "{{ openwrt_multiwan_model_file }}"
+    name: multiwan_document
+
+- name: Collect read-only netifd, route, rule and management preflight
+  ansible.builtin.raw: |
+    set -eu
+    for tool in jq curl uci ip ubus sha256sum; do command -v "$tool" >/dev/null; done
+    test -z "$(uci changes network)"
+    output="$(nft list chain inet fw4 mangle_output)"
+    if printf '%s\n' "$output" | grep -E 'mark set|ct mark set' >/dev/null; then
+      echo 'Router output marking requires explicit review' >&2; exit 1
+    fi
+    peer="${SSH_CONNECTION%% *}"
+    test -n "$peer"
+    path="$(ip -4 route get "$peer")"
+    if printf '%s\n' "$path" | grep -E 'dev (xp2pc|sb-tun)' >/dev/null; then
+      echo 'Management depends on the proxy TUN' >&2; exit 1
+    fi
+    jq -M -n --argjson interfaces "$(ubus call network.interface dump)" \
+      --arg routes "$(ip -4 route show table all)" --arg rules "$(ip -4 rule)" \
+      --arg ssh_peer "$peer" --arg ssh_path "$path" --arg output "$output" \
+      --arg network "$(uci show network | grep -E '^network\.[^.]+\.(proto|gateway|metric)=|^network\.mw_')" \
+      --arg state "$(cat /var/run/openwrt-multiwan/state.json 2>/dev/null || true)" \
+      '{interfaces:$interfaces,routes:$routes,rules:$rules,ssh_peer:$ssh_peer,ssh_path:$ssh_path,output:$output,network:$network,state:$state}'
+  register: multiwan_observation
+  changed_when: false
+
+- name: Normalize and validate netifd-backed multi-WAN intent
+  ansible.builtin.set_fact:
+    multiwan_observed: "{{ multiwan_observation.stdout | from_json }}"
+    multiwan_plan: "{{ multiwan_document.openwrt_multiwan | ansible_common.core.openwrt_multiwan_plan(inventory_hostname, multiwan_observation.stdout | from_json) }}"
+
+- name: Build shared artifacts outside watched trees
+  ansible.builtin.set_fact:
+    multiwan_artifacts:
+      - target: /usr/libexec/openwrt-multiwan/run
+        content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/multiwan/run', rstrip=false) }}"
+        shell: true
+      - target: /usr/libexec/openwrt-multiwan/reload-network
+        content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/multiwan/reload-network', rstrip=false) }}"
+        shell: true
+      - target: /usr/libexec/openwrt-multiwan/decide.jq
+        content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/multiwan/decide.jq', rstrip=false) }}"
+        shell: false
+      - target: /usr/libexec/openwrt-underlay-recovering
+        content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/multiwan/underlay-recovering', rstrip=false) }}"
+        shell: true
+      - target: /usr/libexec/openwrt-route-control/multiwan
+        content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/route-control/multiwan', rstrip=false) }}"
+        shell: true
+      - target: /etc/init.d/openwrt-multiwan
+        content: "{{ lookup('ansible.builtin.template', 'service.init.j2') }}"
+        shell: true
+      - target: /etc/openwrt-multiwan/config.json
+        content: "{{ multiwan_plan | to_nice_json }}"
+        shell: false
+    multiwan_deploy_needed: false
+
+- name: Compare deployed artifacts without creating host files
+  ansible.builtin.raw: "test -f {{ item.target | quote }} && test \"$(sha256sum {{ item.target | quote }} | cut -d' ' -f1)\" = {{ (item.content | hash('sha256')) | quote }}"
+  loop: "{{ multiwan_artifacts }}"
+  loop_control:
+    label: "{{ item.target }}"
+  register: multiwan_artifact_checks
+  changed_when: false
+  failed_when: false
+
+- name: Determine whether guarded deployment is necessary
+  ansible.builtin.set_fact:
+    multiwan_deploy_needed: "{{ multiwan_artifact_checks.results | selectattr('rc', 'ne', 0) | list | length > 0 }}"
+
+- name: Inspect installed UCI intent and controller service
+  ansible.builtin.raw: |
+    set -eu
+    [ -r /etc/openwrt-multiwan/config.json ] || { echo changed=true; exit 0; }
+    active="$(jq -r '.active // empty' /var/run/openwrt-multiwan/state.json 2>/dev/null || true)"
+    if [ '{{ openwrt_multiwan_operation }}' = bootstrap ]; then
+      /usr/libexec/openwrt-route-control/multiwan audit /etc/openwrt-multiwan/config.json
+    else
+      /usr/libexec/openwrt-route-control/multiwan audit /etc/openwrt-multiwan/config.json "$active"
+      /etc/init.d/openwrt-multiwan enabled && /etc/init.d/openwrt-multiwan running || echo changed=true
+    fi
+  register: multiwan_uci_check
+  changed_when: false
+  when: not multiwan_deploy_needed
+
+- name: Include detected UCI or service drift in the deployment plan
+  ansible.builtin.set_fact:
+    multiwan_deploy_needed: "{{ multiwan_deploy_needed or ('changed=true' in (multiwan_uci_check.stdout | default(''))) }}"
+
+- name: Report the selected model and read-only preflight
+  ansible.builtin.debug:
+    msg:
+      model: "{{ multiwan_plan.id }}"
+      operation: "{{ openwrt_multiwan_operation }}"
+      deployment_needed: "{{ multiwan_deploy_needed }}"
+      uplinks: "{{ multiwan_plan.wan_uplinks | map(attribute='id') | list }}"
+      ssh_path: "{{ multiwan_observed.ssh_path }}"
+      route_and_rule_evidence: "{{ multiwan_observed.routes ~ '\n' ~ multiwan_observed.rules }}"
+
+- name: Bootstrap or apply with external recovery and persistent rollback
+  ansible.builtin.include_tasks: guarded_apply.yml
+  when:
+    - openwrt_multiwan_operation in ['bootstrap', 'apply']
+    - multiwan_deploy_needed
+
+- name: Verify existing multi-WAN recovery without repairs
+  ansible.builtin.raw: |
+    set -eu
+    /etc/init.d/openwrt-multiwan enabled
+    /etc/init.d/openwrt-multiwan running
+    jq -e '.active != "" and .health[.active].healthy and .route_apply_ok' /var/run/openwrt-multiwan/state.json
+  changed_when: false
+  when: openwrt_multiwan_operation in ['apply', 'healthcheck']

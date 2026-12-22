@@ -1,0 +1,14 @@
+---
+- name: Resolve the selected multi-WAN router management scope
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "openwrt:&{{ target_group | mandatory }}"
+
+- name: Manage model-driven OpenWrt underlay failover
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt:&' ~ (target_group | mandatory) }}"
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Run shared multi-WAN audit, bootstrap or apply
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_multiwan

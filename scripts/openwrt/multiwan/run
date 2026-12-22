@@ -1,0 +1,97 @@
+#!/bin/sh
+set -eu
+lib=${MULTIWAN_LIB:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+[ "$#" = 2 ] || { echo 'usage: multiwan run|once|probe CONFIG' >&2; exit 2; }
+mode=$1 config=$2
+state_dir=${MULTIWAN_STATE_DIR:-/var/run/openwrt-multiwan}
+owner=${MULTIWAN_ROUTE_OWNER:-/usr/libexec/openwrt-route-control/multiwan}
+if [ "$mode" = run ]; then
+    child=''
+    trap '[ -z "$child" ] || kill "$child" 2>/dev/null || true; wait 2>/dev/null || true; exit 0' TERM INT
+    while :; do
+        start=$(cut -d. -f1 /proc/uptime)
+        "$0" once "$config" &
+        child=$!
+        wait "$child" || logger -t openwrt-multiwan 'cycle failed; inspect route owner and state'
+        child=''
+        elapsed=$(( $(cut -d. -f1 /proc/uptime) - start ))
+        delay=$(( $(jq -r '.interval_seconds' "$config") - elapsed ))
+        [ "$delay" -gt 0 ] || delay=1
+        sleep "$delay"
+    done
+fi
+case "$mode" in once|probe) ;; *) exit 2 ;; esac
+mkdir -p "$state_dir"
+umask 077
+if ! mkdir "$state_dir/lock" 2>/dev/null; then
+    pid=$(cat "$state_dir/lock/pid" 2>/dev/null || echo 0)
+    [ "$pid" -eq 0 ] || ! kill -0 "$pid" 2>/dev/null || exit 0
+    rm -f "$state_dir/lock/pid"; rmdir "$state_dir/lock" || exit 1
+    mkdir "$state_dir/lock"
+fi
+echo $$ > "$state_dir/lock/pid"
+work=$(mktemp -d "$state_dir/cycle.XXXXXX")
+trap 'rm -rf "$work"; rm -f "$state_dir/lock/pid"; rmdir "$state_dir/lock"' EXIT
+trap 'exit 1' HUP INT TERM
+# The owner refreshes probe routes after netifd link/gateway events. It never
+# flushes tables or modifies other domains' rules.
+"$owner" resolve "$config" > "$work/resolved.json"
+config="$work/resolved.json"
+"$owner" probes "$config" >/dev/null
+probe_one() {
+    local uplink=$1 probe=$2 result=$3 source timeout host port address url code ok=false
+    source=$(printf '%s' "$uplink" | jq -r .source)
+    timeout=$(printf '%s' "$uplink" | jq -r .probe_policy.timeout_seconds)
+    host=$(printf '%s' "$probe" | jq -r .host)
+    port=$(printf '%s' "$probe" | jq -r .port)
+    address=$(printf '%s' "$probe" | jq -r .address)
+    url=$(printf '%s' "$probe" | jq -r .url)
+    code=$(curl --noproxy '*' --interface "$source" --resolve "$host:$port:$address" \
+        --connect-timeout "$timeout" --max-time "$timeout" -sS -o "$result.body" -w '%{http_code}' "$url" 2>"$result.error") || code=000
+    if printf '%s' "$probe" | jq -e --arg code "$code" '(.expected_statuses | index($code|tonumber)) != null' >/dev/null; then
+        ok=true
+        expected=$(printf '%s' "$probe" | jq -r '.expected_public_ip // empty')
+        if [ -n "$expected" ]; then
+            actual=$(tr -d '\r\n ' < "$result.body")
+            [ "$actual" = "$expected" ] || ok=false
+        fi
+    fi
+    jq -n --arg id "$(printf '%s' "$probe" | jq -r .id)" --arg code "$code" \
+        --argjson ok "$ok" '{id:$id,status:$code,ok:$ok}' > "$result"
+}
+for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
+    uplink=$(jq -c ".wan_uplinks[$row]" "$config")
+    for pi in $(printf '%s' "$uplink" | jq -r '.probes | to_entries[] | .key'); do
+        probe_one "$uplink" "$(printf '%s' "$uplink" | jq -c ".probes[$pi]")" "$work/u${row}p${pi}.json" &
+    done
+done
+wait
+printf '{}' > "$work/health.json"
+for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
+    uplink=$(jq -c ".wan_uplinks[$row]" "$config")
+    jq -s --arg id "$(printf '%s' "$uplink" | jq -r .id)" \
+        --argjson quorum "$(printf '%s' "$uplink" | jq -r .probe_policy.required_successes)" \
+        '{($id):{healthy:([.[]|select(.ok)]|length >= $quorum),probes:.}}' "$work"/u"$row"p*.json > "$work/link.json"
+    jq -s '.[0]*.[1]' "$work/health.json" "$work/link.json" > "$work/merge"
+    mv "$work/merge" "$work/health.json"
+done
+if [ "$mode" = probe ]; then cat "$work/health.json"; exit 0; fi
+if [ -r "$state_dir/state.json" ]; then cp "$state_dir/state.json" "$work/old.json"; else echo '{}' > "$work/old.json"; fi
+jq -n --slurpfile plan "$config" --slurpfile state "$work/old.json" --slurpfile health "$work/health.json" \
+    --argjson now "$(cut -d. -f1 /proc/uptime)" \
+    '{plan:$plan[0],state:$state[0],health:$health[0],now:$now}' | jq -f "$lib/decide.jq" > "$work/new.json"
+# Publish the grace deadline before changing underlay routes.
+jq --slurpfile new "$work/new.json" '. + {grace_until:$new[0].grace_until}' "$work/old.json" > "$state_dir/state.new"
+mv "$state_dir/state.new" "$state_dir/state.json"
+selected=$(jq -r .active "$work/new.json")
+if "$owner" select "$config" "$selected" >/dev/null; then
+    jq '. + {route_apply_ok:true}' "$work/new.json" > "$state_dir/state.new"
+    mv "$state_dir/state.new" "$state_dir/state.json"
+else
+    # Preserve health counters even if a down device rejects a route. Otherwise
+    # every failed publication would reset failure detection indefinitely.
+    old_active=$(jq -r '.active // ""' "$work/old.json")
+    jq --arg active "$old_active" '.active=$active | .route_apply_ok=false' "$work/new.json" > "$state_dir/state.new"
+    mv "$state_dir/state.new" "$state_dir/state.json"
+    exit 1
+fi

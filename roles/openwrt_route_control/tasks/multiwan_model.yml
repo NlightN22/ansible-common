@@ -1,0 +1,14 @@
+---
+- name: Select this router's explicit multi-WAN model reference
+  ansible.builtin.set_fact:
+    route_control_multiwan_id: "{{ openwrt_route_control_loaded_model_fragments | ansible_common.core.openwrt_multiwan_model_id(inventory_hostname) }}"
+
+- name: Load the referenced multi-WAN intent source
+  ansible.builtin.include_vars:
+    file: "{{ openwrt_route_control_model_root | default(inventory_env_dir ~ '/models') }}/multiwan/{{ route_control_multiwan_id }}.yml"
+    name: route_control_multiwan_loaded_document
+  when: route_control_multiwan_id | length > 0
+
+- name: Publish selected multi-WAN ownership document
+  ansible.builtin.set_fact:
+    route_control_multiwan_document: "{{ route_control_multiwan_loaded_document if route_control_multiwan_id | length > 0 else {} }}"

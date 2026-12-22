@@ -3,6 +3,8 @@ set -eu
 lib=${POLICY_LIB:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
 [ "$#" = 2 ] || { echo "usage: $0 once|run CONFIG" >&2; exit 2; }
 config=$2
+if [ "$1" = once ] && [ -x /usr/libexec/openwrt-underlay-recovering ] &&
+    /usr/libexec/openwrt-underlay-recovering; then exit 0; fi
 if [ "$1" = run ]; then
     while :; do
         "$0" once "$config" || logger -t xp2p-policy 'cycle failed; inspect runtime health state'

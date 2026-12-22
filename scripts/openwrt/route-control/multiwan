@@ -1,0 +1,183 @@
+#!/bin/sh
+# Platform route owner for multi-WAN intent. No table flushes or firewall edits.
+set -eu
+action=${1:-} config=${2:-} selected=${3:-}
+case "$action" in resolve|probes|select|audit|rollback) ;; *) exit 2 ;; esac
+[ -r "$config" ] || exit 2
+if [ "$action" = resolve ]; then
+    input=$(cat "$config")
+    for index in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
+        iface=$(printf '%s' "$input" | jq -r ".wan_uplinks[$index].interface")
+        live=$(ubus call "network.interface.$iface" status) || live='{}'
+        input=$(printf '%s' "$input" | jq --argjson index "$index" --argjson live "$live" '
+          .wan_uplinks[$index] |= (.up=($live.up // false) | .device=($live.l3_device // $live.device // .device) |
+            .source=($live["ipv4-address"][0].address // .source) |
+            if .gateway_from_netifd then
+              .via=([$live.route[]? | select(.target=="0.0.0.0" and .mask==0) | .nexthop][0] // .via)
+            else . end)')
+    done
+    printf '%s\n' "$input"; exit 0
+fi
+if [ "$action" = rollback ]; then
+    # Invoked only after the rollback guard stops the selector. Remove exact
+    # owned runtime entries before restoring/restarting the saved network.
+    for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
+        uplink=$(jq -c ".wan_uplinks[$row]" "$config")
+        id=$(printf '%s' "$uplink" | jq -r .id)
+        device=$(printf '%s' "$uplink" | jq -r .device)
+        via=$(printf '%s' "$uplink" | jq -r .via)
+        table=$(printf '%s' "$uplink" | jq -r .table)
+        for pi in $(printf '%s' "$uplink" | jq -r '.probes | to_entries[] | .key'); do
+            section="mw_${id}_p${pi}"
+            source=$(uci -q get "network.$section.src" || true)
+            target=$(uci -q get "network.$section.dest" || true)
+            pref=$(printf '%s' "$uplink" | jq -r ".probes[$pi].rule_priority")
+            [ -z "$source" ] || ip -4 rule del priority "$pref" from "$source" to "$target" iif lo lookup "$table" 2>/dev/null || true
+        done
+        pref=$(printf '%s' "$uplink" | jq -r .gateway_rule_priority)
+        ip -4 rule del priority "$pref" to "$via/32" lookup main 2>/dev/null || true
+        ip -4 route del default via "$via" dev "$device" table "$table" metric 10 2>/dev/null || true
+        ip -4 route del unreachable default table "$table" metric 32767 2>/dev/null || true
+        ip -4 route del default via "$via" dev "$device" metric 0 2>/dev/null || true
+        for target in $(jq -r '.endpoint_routes[].destination' "$config"); do
+            ip -4 route del "$target" via "$via" dev "$device" metric 0 2>/dev/null || true
+        done
+    done
+    ip -4 route del unreachable default metric 0 2>/dev/null || true
+    exit 0
+fi
+# A single controller lock serializes operations; audit never calls uci set/ip add.
+changed=false dry=false
+[ "$action" != audit ] || dry=true
+get() { uci -q get "$1" 2>/dev/null || true; }
+set_value() {
+    if [ "$(get "$1")" != "$2" ]; then
+        changed=true
+        [ "$dry" = true ] || uci set "$1=$2"
+    fi
+}
+route_section() {
+    local section=$1 iface=$2 target=$3 via=$4 table=$5 metric=$6 kind=$7 source=$8
+    set_value "network.$section" route
+    set_value "network.$section.interface" "$iface"
+    set_value "network.$section.target" "$target"
+    set_value "network.$section.table" "$table"
+    set_value "network.$section.metric" "$metric"
+    set_value "network.$section.type" "$kind"
+    if [ "$kind" = unicast ]; then
+        set_value "network.$section.onlink" 1
+    elif [ -n "$(get "network.$section.onlink")" ]; then
+        changed=true; [ "$dry" = true ] || uci -q delete "network.$section.onlink"
+    fi
+    set_value "network.$section.disabled" 0
+    [ -z "$via" ] || set_value "network.$section.gateway" "$via"
+    # Preferred source is runtime state; netifd replays the visible route and
+    # resolve/select restore its current address when DHCP changes.
+}
+for row in $(jq -r '.wan_uplinks | to_entries[] | .key' "$config"); do
+    uplink=$(jq -c ".wan_uplinks[$row]" "$config")
+    id=$(printf '%s' "$uplink" | jq -r .id)
+    iface=$(printf '%s' "$uplink" | jq -r .interface)
+    device=$(printf '%s' "$uplink" | jq -r .device)
+    source=$(printf '%s' "$uplink" | jq -r .source)
+    via=$(printf '%s' "$uplink" | jq -r .via)
+    table=$(printf '%s' "$uplink" | jq -r .table)
+    route_section "mw_${id}_probe" "$iface" 0.0.0.0/0 "$via" "$table" 10 unicast "$source"
+    route_section "mw_${id}_stop" loopback 0.0.0.0/0 '' "$table" 32767 unreachable ''
+    if [ "$dry" = false ]; then
+        ip -4 route replace unreachable default table "$table" metric 32767
+        # A disconnected device can reject the unicast route; the table then
+        # retains an unreachable default rather than falling back to main.
+        ip -4 route replace default via "$via" dev "$device" onlink src "$source" table "$table" metric 10 2>/dev/null || true
+    fi
+    # Required provider-gateway traffic must bypass LAN interception too.
+    section="mw_${id}_gateway"
+    pref=$(printf '%s' "$uplink" | jq -r .gateway_rule_priority)
+    current=$(ip -4 rule show priority "$pref")
+    if [ -n "$current" ] && [ "$(get "network.$section")" != rule ]; then
+        echo "Unowned gateway rule priority $pref" >&2; exit 1
+    fi
+    set_value "network.$section" rule
+    set_value "network.$section.dest" "$via/32"
+    set_value "network.$section.lookup" main
+    set_value "network.$section.priority" "$pref"
+    if [ "$dry" = false ] && ! printf '%s\n' "$current" | grep -F "to $via lookup main" >/dev/null; then
+        [ -z "$current" ] || ip -4 rule del priority "$pref"
+        ip -4 rule add priority "$pref" to "$via/32" lookup main
+    fi
+    for pi in $(printf '%s' "$uplink" | jq -r '.probes | to_entries[] | .key'); do
+        address=$(printf '%s' "$uplink" | jq -r ".probes[$pi].address")
+        pref=$(printf '%s' "$uplink" | jq -r ".probes[$pi].rule_priority")
+        section="mw_${id}_p${pi}"
+        previous=$(get "network.$section")
+        current=$(ip -4 rule show priority "$pref")
+        # Never remove a rule at a colliding priority owned by another domain.
+        if [ -n "$current" ] && [ "$previous" != rule ]; then
+            echo "Unowned probe rule priority $pref" >&2; exit 1
+        fi
+        set_value "network.$section" rule
+        set_value "network.$section.src" "$source/32"
+        set_value "network.$section.dest" "$address/32"
+        set_value "network.$section.in" loopback
+        set_value "network.$section.lookup" "$table"
+        set_value "network.$section.priority" "$pref"
+        if [ "$dry" = false ]; then
+            if ! printf '%s\n' "$current" | grep -F "from $source to $address iif lo lookup $table" >/dev/null; then
+                [ -z "$current" ] || ip -4 rule del priority "$pref"
+                ip -4 rule add priority "$pref" from "$source/32" to "$address/32" iif lo lookup "$table"
+            fi
+        fi
+    done
+done
+if [ "$action" = select ] || { [ "$action" = audit ] && [ "$#" = 3 ]; }; then
+    uplink=$(jq -c --arg id "$selected" '.wan_uplinks[] | select(.id==$id)' "$config")
+    if [ -n "$uplink" ]; then
+        iface=$(printf '%s' "$uplink" | jq -r .interface)
+        via=$(printf '%s' "$uplink" | jq -r .via)
+        device=$(printf '%s' "$uplink" | jq -r .device)
+        source=$(printf '%s' "$uplink" | jq -r .source)
+        # Keep interface-provided defaults below our selected main route.
+        for physical in $(jq -r '.wan_uplinks[] | select(.gateway_from_netifd) | .interface' "$config"); do
+            set_value "network.$physical.metric" 1000
+        done
+        route_section mw_active "$iface" 0.0.0.0/0 "$via" main 0 unicast "$source"
+        if [ "$dry" = false ]; then
+            ip -4 route replace default via "$via" dev "$device" onlink src "$source" metric 0
+        fi
+    else
+        route_section mw_active loopback 0.0.0.0/0 '' main 0 unreachable ''
+        [ "$dry" = true ] || ip -4 route replace unreachable default metric 0
+    fi
+    # Remove stale gateway/type fields when selecting an unreachable route.
+    if [ -z "$uplink" ] && [ -n "$(get network.mw_active.gateway)" ]; then
+        changed=true; [ "$dry" = true ] || uci -q delete network.mw_active.gateway
+    fi
+    for ri in $(jq -r '.endpoint_routes | to_entries[] | .key' "$config"); do
+        intent=$(jq -c ".endpoint_routes[$ri]" "$config")
+        target=$(printf '%s' "$intent" | jq -r .destination)
+        owner=$selected
+        if [ "$(printf '%s' "$intent" | jq -r .policy)" = pinned_uplink ]; then
+            owner=$(printf '%s' "$intent" | jq -r .uplink)
+        fi
+        link=$(jq -c --arg id "$owner" '.wan_uplinks[]|select(.id==$id)' "$config")
+        if [ "$(printf '%s' "$intent" | jq -r .policy)" = pinned_uplink ] &&
+           [ -n "$link" ] && [ "$(printf '%s' "$link" | jq -r .up)" = false ]; then link=''; fi
+        if [ -n "$link" ]; then
+            iface=$(printf '%s' "$link" | jq -r .interface)
+            via=$(printf '%s' "$link" | jq -r .via)
+            device=$(printf '%s' "$link" | jq -r .device)
+            source=$(printf '%s' "$link" | jq -r .source)
+            route_section "mw_endpoint_$ri" "$iface" "$target" "$via" main 0 unicast "$source"
+            [ "$dry" = true ] || ip -4 route replace "$target" via "$via" dev "$device" onlink src "$source" metric 0
+        else
+            route_section "mw_endpoint_$ri" loopback "$target" '' main 0 unreachable ''
+            if [ -n "$(get network.mw_endpoint_$ri.gateway)" ]; then
+                changed=true; [ "$dry" = true ] || uci -q delete "network.mw_endpoint_$ri.gateway"
+            fi
+            [ "$dry" = true ] || ip -4 route replace unreachable "$target" metric 0
+        fi
+    done
+fi
+if [ "$changed" = true ] && [ "$dry" = false ]; then uci commit network; fi
+# Callers can distinguish a read-only convergence plan from real changes.
+printf 'changed=%s\n' "$changed"

@@ -83,3 +83,6 @@ Do not add inventories, vault files, SSH keys, real hostnames, real IP addresses
 OpenWrt LAN interception, independent XP2P policy failover, native DNS forwards,
 TUN route recovery, panel bootstrap/API tooling, and consumer wrapper contracts
 are documented in [OpenWrt/XP2P workflow ownership](docs/openwrt-xp2p-workflows.md).
+
+Model-driven underlay failover, isolated probes and guarded bootstrap/apply are
+documented in [OpenWrt multi-WAN](docs/openwrt-multiwan.md).

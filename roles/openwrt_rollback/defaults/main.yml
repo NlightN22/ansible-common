@@ -9,3 +9,7 @@ openwrt_rollback_script: "{{ openwrt_rollback_runtime_dir }}/run-rollback.sh"
 openwrt_rollback_marker_path: "{{ openwrt_rollback_runtime_dir }}/armed"
 openwrt_rollback_pid_path: "{{ openwrt_rollback_runtime_dir }}/guard.pid"
 openwrt_rollback_paths: []
+
+# Quiesce optional new controllers before restoring their files and routes.
+openwrt_rollback_stop_services: []
+openwrt_rollback_before_restore_commands: []

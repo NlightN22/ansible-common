@@ -44,6 +44,12 @@
     fi
 
     log "soft rollback started"
+    {% for service in openwrt_rollback_stop_services %}
+    /etc/init.d/{{ service }} stop >> "$log_path" 2>&1 || true
+    {% endfor %}
+    {% for command in openwrt_rollback_before_restore_commands %}
+    {{ command }} >> "$log_path" 2>&1 || log "pre-restore cleanup failed"
+    {% endfor %}
 
     find "$backup_dir" -type f -name '*.backup.absent' | while IFS= read -r absent_marker; do
       [ -f "$absent_marker" ] || continue

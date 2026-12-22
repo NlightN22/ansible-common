@@ -2,6 +2,10 @@
 # Managed by Ansible. Generic OpenWrt transport failover dataplane owner.
 set -u
 
+# A bounded underlay transition must not create a new direct-WAN fallback.
+if [ -x /usr/libexec/openwrt-underlay-recovering ] &&
+   /usr/libexec/openwrt-underlay-recovering; then exit 0; fi
+
 instance_name='{{ openwrt_transport_failover_intercept_failover_instance_name }}'
 log_tag="$instance_name"
 transport_interface='{{ openwrt_transport_failover_intercept_failover_interface }}'

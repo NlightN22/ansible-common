@@ -33,7 +33,7 @@ def main() -> None:
     command = (
         "set -eu; set -- /etc/config /etc/init.d; "
         "for path in /usr/local/sbin /etc/sing-box /etc/xp2p/config-client "
-        "/etc/xp2p/xp2p-client.toml /etc/xp2p/dns-forward-state.json /etc/three-x-ui-openwrt-routing /etc/xp2p-policy /usr/libexec/xp2p-policy /usr/libexec/openwrt-intercept-control; do "
+        "/etc/xp2p/xp2p-client.toml /etc/xp2p/dns-forward-state.json /etc/three-x-ui-openwrt-routing /etc/xp2p-policy /usr/libexec/xp2p-policy /usr/libexec/openwrt-intercept-control /etc/openwrt-multiwan /usr/libexec/openwrt-multiwan /usr/libexec/openwrt-route-control /usr/libexec/openwrt-underlay-recovering; do "
         '[ ! -e "$path" ] || set -- "$@" "$path"; done; '
         "if [ -f /usr/libexec/openwrt-route-control-runtime ]; then "
         'set -- "$@" /usr/libexec/openwrt-route-control-runtime; fi; '

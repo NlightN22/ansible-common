@@ -1,0 +1,113 @@
+---
+- name: Save and verify an external recovery archive before mutation
+  ansible.builtin.command:
+    argv:
+      - python3
+      - "{{ role_path }}/../../scripts/openwrt/recovery-backup.py"
+      - --host
+      - "{{ inventory_hostname }}"
+      - --address
+      - "{{ ansible_host | default(inventory_hostname) }}"
+      - --port
+      - "{{ ansible_port | default(22) | string }}"
+      - --user
+      - "{{ ansible_user | default('root') }}"
+      - --key
+      - "{{ ansible_ssh_private_key_file | default(ansible_private_key_file) }}"
+      - --output-root
+      - "{{ openwrt_multiwan_backup_root }}"
+  delegate_to: localhost
+  register: multiwan_recovery
+  changed_when: false
+
+- name: Report recovery metadata for the tracking issue
+  ansible.builtin.debug:
+    var: multiwan_recovery.stdout
+
+- name: Initialize the persistent two-stage rollback guard
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_rollback
+  vars:
+    openwrt_rollback_runtime_dir: /tmp/ansible-rollback/multiwan
+    openwrt_rollback_persistent_dir: /etc/ansible-rollback/multiwan
+    openwrt_rollback_paths: "{{ ['/etc/config/network', '/etc/config/firewall', '/usr/local/sbin/openwrt-transport-failover'] + (multiwan_artifacts | map(attribute='target') | list) }}"
+    openwrt_rollback_stop_services: [openwrt-multiwan]
+    openwrt_rollback_before_restore_commands:
+      - /usr/libexec/openwrt-route-control/multiwan rollback /etc/openwrt-multiwan/config.json
+    openwrt_rollback_soft_delay_seconds: 240
+    openwrt_rollback_hard_delay_seconds: 180
+
+- name: Arm the persistent rollback guard
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_rollback
+    tasks_from: arm
+  vars:
+    openwrt_rollback_runtime_dir: /tmp/ansible-rollback/multiwan
+    openwrt_rollback_persistent_dir: /etc/ansible-rollback/multiwan
+
+- name: Deploy shared runtime artifacts
+  ansible.builtin.include_tasks: deploy_file.yml
+  loop: "{{ multiwan_artifacts }}"
+  loop_control:
+    loop_var: multiwan_artifact
+    label: "{{ multiwan_artifact.target }}"
+
+- name: Install and test isolated probe paths before changing the main default
+  ansible.builtin.raw: |
+    set -eu
+    /usr/libexec/openwrt-multiwan/run probe /etc/openwrt-multiwan/config.json
+  register: multiwan_bootstrap_probes
+  changed_when: false
+
+- name: Require healthy primary and backup paths before activation
+  ansible.builtin.assert:
+    that:
+      - (multiwan_bootstrap_probes.stdout | from_json).values() | selectattr('healthy', 'equalto', false) | list | length == 0
+    fail_msg: "Bootstrap probe quorum failed; rollback remains armed. Do not activate WAN selection."
+
+- name: Install canonical overlay coordination through its existing domain role
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_transport_failover
+    tasks_from: generic_apply
+  when:
+    - openwrt_multiwan_operation == 'apply'
+    - multiwan_plan.overlay_coordination | default(false) | bool
+
+- name: Select the healthy underlay and enable its supervisor
+  ansible.builtin.raw: |
+    set -eu
+    /usr/libexec/openwrt-multiwan/run once /etc/openwrt-multiwan/config.json
+    /etc/init.d/openwrt-multiwan enable
+    /etc/init.d/openwrt-multiwan restart
+    start-stop-daemon -S -b -x /usr/libexec/openwrt-multiwan/reload-network
+    jq -e '.active != "" and .health[.active].healthy and .route_apply_ok' /var/run/openwrt-multiwan/state.json
+  changed_when: true
+  when: openwrt_multiwan_operation == 'apply'
+
+- name: Let detached netifd reconciliation complete
+  ansible.builtin.pause:
+    seconds: 5
+  when: openwrt_multiwan_operation == 'apply'
+
+- name: Prove management remains usable after activation
+  ansible.builtin.raw: "true"
+  register: multiwan_management_check
+  until: multiwan_management_check is not unreachable and multiwan_management_check.rc | default(1) == 0
+  retries: 12
+  delay: 3
+  ignore_unreachable: true
+  changed_when: false
+
+- name: Require recovered management before canceling rollback
+  ansible.builtin.assert:
+    that:
+      - multiwan_management_check is not unreachable
+      - multiwan_management_check.rc | default(1) == 0
+
+- name: Disarm rollback only after successful path and management verification
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_rollback
+    tasks_from: cancel
+  vars:
+    openwrt_rollback_runtime_dir: /tmp/ansible-rollback/multiwan
+    openwrt_rollback_persistent_dir: /etc/ansible-rollback/multiwan
