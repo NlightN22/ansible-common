@@ -251,6 +251,8 @@ def run_xray_apply(args: argparse.Namespace, client: ThreeXUIClient) -> int:
         outbounds=spec.get("outbounds", []),
         dns=spec.get("dns"),
         inbounds=spec.get("inbounds", []),
+        balancers=spec.get("balancers", []),
+        observatory=spec.get("observatory"),
     )
     changed = any(result.values())
     if changed and not args.check:

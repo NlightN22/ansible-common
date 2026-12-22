@@ -158,6 +158,8 @@ def apply_xray_state(
     outbounds: list[dict[str, Any]] | None = None,
     dns: dict[str, Any] | None = None,
     inbounds: list[dict[str, Any]] | None = None,
+    balancers: list[dict[str, Any]] | None = None,
+    observatory: dict[str, Any] | None = None,
 ) -> dict[str, int]:
     changed = {
         "routes_added": 0,
@@ -170,6 +172,9 @@ def apply_xray_state(
         "dns_updated": 0,
         "inbounds_added": 0,
         "inbounds_updated": 0,
+        "balancers_updated": 0,
+        "balancers_deleted": 0,
+        "observatory_updated": 0,
     }
     ensure_routing_rules(config)
     ensure_reverse_portals(config)
@@ -209,6 +214,19 @@ def apply_xray_state(
         else:
             raise ValueError(f"unsupported outbound state: {state}")
 
+    for balancer in balancers or []:
+        updated, deleted = apply_balancer(config, balancer)
+        changed["balancers_updated"] += updated
+        changed["balancers_deleted"] += deleted
+
+    if observatory is not None:
+        if observatory == {} and "observatory" in config:
+            del config["observatory"]
+            changed["observatory_updated"] = 1
+        elif observatory and config.get("observatory") != observatory:
+            config["observatory"] = deepcopy(observatory)
+            changed["observatory_updated"] = 1
+
     for portal in reverse_portals or []:
         state = portal.get("state", "present")
         if state == "present":
@@ -241,6 +259,7 @@ def apply_xray_state(
             raise ValueError(f"unsupported route state: {state}")
 
     validate_api_route(config)
+    validate_balancer_references(config)
     return changed
 
 
@@ -357,17 +376,68 @@ def route_identity(route: dict[str, Any]) -> tuple[object, ...]:
             normalized.get("type", "field"),
             "ip",
             tuple(normalized.get("ip") or []),
-            normalized.get("outboundTag"),
+            route_target(normalized),
         )
     if "domain" in normalized:
         return (
             normalized.get("type", "field"),
             "domain",
             tuple(normalized.get("domain") or []),
-            normalized.get("outboundTag"),
+            route_target(normalized),
             tuple(normalized.get("inboundTag") or []),
         )
     return tuple(sorted((key, jsonable_identity(value)) for key, value in normalized.items()))
+
+
+def route_target(route: dict[str, Any]) -> object:
+    if route.get("balancerTag"):
+        return ("balancer", route["balancerTag"])
+    return route.get("outboundTag")
+
+
+def ensure_balancers(config: dict[str, Any]) -> list[dict[str, Any]]:
+    routing = config.setdefault("routing", {})
+    balancers = routing.setdefault("balancers", [])
+    if not isinstance(balancers, list):
+        raise ValueError("xray config .routing.balancers must be a list")
+    return balancers
+
+
+def apply_balancer(config: dict[str, Any], balancer: dict[str, Any]) -> tuple[int, int]:
+    """Return (changed, deleted) for one balancer spec keyed by tag."""
+    tag = balancer.get("tag", "")
+    if not tag:
+        raise ValueError("xray balancer requires a tag")
+    state = balancer.get("state", "present")
+    balancers = ensure_balancers(config)
+    body = deepcopy({key: value for key, value in balancer.items() if key != "state"})
+    index = next((i for i, current in enumerate(balancers) if current.get("tag") == tag), None)
+    if state == "absent":
+        if index is None:
+            return 0, 0
+        del balancers[index]
+        return 0, 1
+    if state != "present":
+        raise ValueError(f"unsupported balancer state: {state}")
+    if index is None:
+        balancers.append(body)
+        return 1, 0
+    if balancers[index] != body:
+        balancers[index] = body
+        return 1, 0
+    return 0, 0
+
+
+def validate_balancer_references(config: dict[str, Any]) -> None:
+    tags = {balancer.get("tag") for balancer in ensure_balancers(config)}
+    outbound_tags = {outbound.get("tag") for outbound in ensure_outbounds(config)}
+    for rule in ensure_routing_rules(config):
+        if rule.get("balancerTag") and rule["balancerTag"] not in tags:
+            raise ValueError(f"routing rule references unknown balancer {rule['balancerTag']!r}")
+    for balancer in ensure_balancers(config):
+        fallback = balancer.get("fallbackTag")
+        if fallback and fallback not in outbound_tags:
+            raise ValueError(f"balancer {balancer.get('tag')!r} fallback {fallback!r} is not an outbound")
 
 
 def jsonable_identity(value: Any) -> object:
