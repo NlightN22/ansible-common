@@ -163,6 +163,11 @@
   register: openwrt_reverse_ssh_autossh_reconcile
   changed_when: openwrt_reverse_ssh_autossh_reconcile.stdout | trim == 'changed'
 
+- name: Let the detached autossh restart drop the current tunnel
+  ansible.builtin.pause:
+    seconds: 8
+  when: openwrt_reverse_ssh_autossh_reconcile.changed
+
 - name: Wait for the management connection after an autossh restart
   # OpenWrt has no Python, so probe with raw instead of wait_for_connection.
   ansible.builtin.raw: "true"
