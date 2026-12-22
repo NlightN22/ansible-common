@@ -16,7 +16,9 @@
     set -eu
     stage='/tmp/multiwan-deploy.ansible'
     target={{ multiwan_artifact.target | quote }}
-    {% if multiwan_artifact.shell %}sh -n "$stage"{% endif %}
+    {% if multiwan_artifact.shell %}
+    sh -n "$stage"
+    {% endif %}
     if [ -f "$target" ] && cmp -s "$stage" "$target"; then
       rm -f "$stage"; echo changed=false
     else

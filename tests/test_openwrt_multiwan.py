@@ -209,3 +209,16 @@ esac
     recovered.touch()
     subprocess.run(command, env=env, check=True)
     assert json.loads(state_file.read_text())['active'] == 'backup'
+
+
+@pytest.mark.parametrize('is_shell', [True, False])
+def test_rendered_artifact_publication_has_valid_shell_syntax(is_shell):
+    import yaml
+    from jinja2 import Environment
+    from shlex import quote
+    tasks = yaml.safe_load((ROOT / 'roles/openwrt_multiwan/tasks/deploy_file.yml').read_text())
+    environment = Environment(trim_blocks=True, lstrip_blocks=True)
+    environment.filters['quote'] = quote
+    command = environment.from_string(tasks[1]['ansible.builtin.raw']).render(
+        multiwan_artifact={'target': '/usr/libexec/test', 'shell': is_shell})
+    subprocess.run(['sh', '-n'], input=command.encode(), check=True)
