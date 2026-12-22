@@ -354,6 +354,10 @@ select_transport() {
   return 1
 }
 
+if ! "$route_control_helper" restore-intercept-routes; then
+  log "owned TUN route is not ready; retaining emergency fallback"
+fi
+
 if ! route_table_has_default; then
   disable_intercept_rule
   exit 0

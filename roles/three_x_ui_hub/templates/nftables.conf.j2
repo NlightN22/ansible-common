@@ -1,0 +1,16 @@
+#!/usr/sbin/nft -f
+
+table inet three_x_ui_hub_filter {
+  chain input {
+    type filter hook input priority -100; policy drop;
+
+    iifname "lo" accept
+    ct state established,related accept
+    ip protocol icmp accept
+    ip6 nexthdr icmpv6 accept
+    tcp dport { {{ three_x_ui_hub_allowed_tcp_ports | join(', ') }} } accept
+{% if three_x_ui_hub_allowed_udp_ports | length > 0 %}
+    udp dport { {{ three_x_ui_hub_allowed_udp_ports | join(', ') }} } accept
+{% endif %}
+  }
+}

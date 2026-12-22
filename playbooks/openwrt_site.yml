@@ -1,0 +1,43 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  tags:
+    - always
+  vars:
+    management_resolver_scope: >-
+      {{
+        ('openwrt:&' ~ target_group)
+        if target_group is defined and target_group in groups
+        else (target_group | default('openwrt'))
+      }}
+
+- name: Configure OpenWrt routers
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  roles:
+    - role: ansible_common.core.openwrt_common
+      tags:
+        - common
+
+    - role: ansible_common.core.openwrt_rollback
+      tags:
+        - rollback
+
+    - role: ansible_common.core.openwrt_wireguard
+      tags:
+        - wireguard
+        - vpn
+
+    - role: ansible_common.core.openwrt_xp2p
+      tags:
+        - xp2p
+        - vpn
+
+    - role: ansible_common.core.openwrt_firewall
+      tags:
+        - firewall
+      when: openwrt_firewall_enabled | default(true) | bool

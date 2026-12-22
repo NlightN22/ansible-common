@@ -1,0 +1,8 @@
+---
+management_resolver_inventory_dir: "{{ inventory_env_dir | mandatory }}"
+management_resolver_generated_file: "{{ management_resolver_inventory_dir }}/generated/management_addresses.yml"
+management_resolver_overrides_file: "{{ management_resolver_inventory_dir }}/models/hosts/management_overrides.yml"
+management_resolver_hosts: "{{ groups['all'] | default([]) }}"
+management_resolver_create_runtime_group: false
+management_resolver_runtime_group: resolved_management
+management_resolver_private_route_check_enabled: true

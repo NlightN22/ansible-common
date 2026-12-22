@@ -1,0 +1,90 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: >-
+      {{
+        xp2p_management_resolver_scope
+        | default(
+            (
+              target_group
+              if (
+                target_group is defined
+                and (management_resolver_runtime_group | default('resolved_management')) not in target_group
+              )
+              else 'xp2p_' ~ (xp2p_star_id | mandatory)
+            )
+          )
+      }}
+
+- name: Check XP2P members
+  hosts: "{{ target_group | default('xp2p_' ~ (xp2p_star_id | mandatory)) }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/three_x_ui/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+  tasks:
+    - name: Select XP2P member healthcheck context
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_member_context
+
+    - name: Run XP2P hub healthcheck
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_hub_healthcheck
+      when: xp2p_member_role == 'hub'
+
+    - name: Run XP2P client runtime healthcheck
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_client_healthcheck
+      when: xp2p_member_role == 'client'
+
+    - name: Handle unsupported XP2P healthcheck member
+      ansible.builtin.fail:
+        msg: >-
+          XP2P healthcheck for role {{ xp2p_member_role }} on platform
+          {{ xp2p_member_platform }} is not implemented in ansible_common.core yet.
+      when:
+        - xp2p_member_role not in ['hub', 'client']
+        - xp2p_dispatch_unsupported_role_policy | default('fail') == 'fail'
+
+    - name: Skip unsupported XP2P healthcheck member
+      ansible.builtin.debug:
+        msg: "Skipping unsupported XP2P healthcheck member {{ xp2p_member_role }} on {{ xp2p_member_platform }}."
+      when:
+        - xp2p_member_role not in ['hub', 'client']
+        - xp2p_dispatch_unsupported_role_policy | default('fail') == 'skip'
+
+    - name: Build declared XP2P client endpoint intents
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_client_endpoint_intents
+      vars:
+        xp2p_client_endpoint_intent_model_files: "{{ architecture_model_files }}"
+        xp2p_client_endpoint_intent_node_id: "{{ inventory_hostname }}"
+
+    - name: Run common declared XP2P client endpoint healthcheck
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_client_endpoints
+      vars:
+        xp2p_client_endpoints_operation: healthcheck
+        xp2p_client_endpoints: "{{ resolved_xp2p_client_endpoints }}"
+      when:
+        - resolved_xp2p_client_endpoints | length > 0
+        - xp2p_member_platform != 'windows'

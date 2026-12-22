@@ -1,0 +1,26 @@
+---
+- name: Prepare verified XP2P policy asset cache
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_openwrt_dat_refresh
+    tasks_from: cache
+    apply:
+      delegate_to: localhost
+  vars:
+    xp2p_dat_refresh_model: "{{ xp2p_openwrt_policy_dat_model }}"
+    xp2p_dat_refresh_cache_dir: "{{ xp2p_openwrt_policy_dat_cache_dir }}"
+    xp2p_dat_refresh_force: "{{ xp2p_openwrt_policy_dat_force }}"
+  when: xp2p_openwrt_policy_dat_model.dat_files | length > 0
+
+- name: Synchronize verified XP2P policy assets
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_openwrt_dat_refresh
+    tasks_from: sync
+  vars:
+    xp2p_dat_refresh_model: "{{ xp2p_openwrt_policy_dat_model }}"
+    xp2p_dat_refresh_cache_dir: "{{ xp2p_openwrt_policy_dat_cache_dir }}"
+    xp2p_dat_refresh_force: "{{ xp2p_openwrt_policy_dat_force }}"
+    xp2p_dat_refresh_transfer_mode: "{{ xp2p_openwrt_policy_dat_transfer_mode }}"
+    xp2p_dat_refresh_transfer_timeout_seconds: "{{ xp2p_openwrt_policy_dat_transfer_timeout_seconds }}"
+    xp2p_dat_refresh_scp_extra_args: "{{ xp2p_openwrt_policy_scp_extra_args }}"
+    xp2p_dat_refresh_restart_service: true
+  when: xp2p_openwrt_policy_dat_model.dat_files | length > 0

@@ -1,0 +1,139 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: >-
+      {{
+        xp2p_management_resolver_scope
+        | default(
+            (
+              target_group
+              if (
+                target_group is defined
+                and (management_resolver_runtime_group | default('resolved_management')) not in target_group
+              )
+              else 'xp2p_' ~ (xp2p_star_id | mandatory)
+            )
+          )
+      }}
+
+- name: Apply XP2P hub settings
+  hosts: "{{ xp2p_hub_target_group | default('xp2p_' ~ (xp2p_star_id | mandatory) ~ '_hub:&linux') }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+    - name: Skip non-hub hosts for this XP2P network
+      ansible.builtin.meta: end_host
+      when: resolved_xp2p_network.current_member.role | default('') != 'hub'
+
+  roles:
+    - role: ansible_common.core.xp2p_apply
+
+- name: Apply XP2P server redirects
+  hosts: "{{ xp2p_server_target_group | default('xp2p_' ~ (xp2p_star_id | mandatory) ~ '_hub:&linux') }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+    - name: Skip non-server hosts for this XP2P network
+      ansible.builtin.meta: end_host
+      when: not (resolved_xp2p_network.is_server | default(false) | bool)
+
+  roles:
+    - role: ansible_common.core.xp2p_server_redirects_apply
+
+- name: Apply XP2P client members one at a time
+  hosts: "{{ target_group | default((management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt:&xp2p_' ~ (xp2p_star_id | mandatory)) }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+    - name: Skip hosts that are not members of the selected XP2P network
+      ansible.builtin.meta: end_host
+      when: resolved_xp2p_network.current_member | default(None) is none
+
+  roles:
+    - role: ansible_common.core.xp2p_apply
+
+- name: Check XP2P members after apply
+  hosts: "{{ xp2p_healthcheck_target_group | default(target_group | default('xp2p_' ~ (xp2p_star_id | mandatory))) }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: End post-apply healthcheck when disabled
+      ansible.builtin.meta: end_play
+      when: not (xp2p_apply_healthcheck_enabled | default(true) | bool)
+
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+  roles:
+    - role: ansible_common.core.xp2p_healthcheck

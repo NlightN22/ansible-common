@@ -1,0 +1,35 @@
+---
+- name: Validate the controller maintenance schedule contract
+  ansible.builtin.assert:
+    that:
+      - item.name is match('^[a-zA-Z0-9_-]+$')
+      - item.project_dir is match('^/')
+      - item.command is match('^/')
+      - item.calendar | length > 0
+  loop: "{{ openwrt_controller_schedules | mandatory }}"
+  loop_control:
+    label: "{{ item.name }}"
+
+- name: Install controller maintenance services
+  ansible.builtin.template:
+    src: controller-schedule.service.j2
+    dest: "/etc/systemd/system/{{ item.name }}.service"
+    mode: '0644'
+  loop: "{{ openwrt_controller_schedules }}"
+  register: openwrt_controller_services
+
+- name: Install controller maintenance timers
+  ansible.builtin.template:
+    src: controller-schedule.timer.j2
+    dest: "/etc/systemd/system/{{ item.name }}.timer"
+    mode: '0644'
+  loop: "{{ openwrt_controller_schedules }}"
+  register: openwrt_controller_timers
+
+- name: Enable the declared controller maintenance timers
+  ansible.builtin.systemd:
+    name: "{{ item.name }}.timer"
+    daemon_reload: "{{ openwrt_controller_services.changed or openwrt_controller_timers.changed }}"
+    enabled: true
+    state: started
+  loop: "{{ openwrt_controller_schedules }}"

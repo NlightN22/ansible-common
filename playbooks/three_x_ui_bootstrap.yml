@@ -1,0 +1,11 @@
+---
+- name: Bootstrap 3x-ui hubs
+  hosts: three_x_ui_hubs
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  roles:
+    - role: ansible_common.core.three_x_ui_hub
+      tasks_from: bootstrap

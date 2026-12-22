@@ -1,0 +1,24 @@
+---
+openwrt_wireguard_packages:
+  - kmod-wireguard
+  - wireguard-tools
+  - luci-proto-wireguard
+
+openwrt_wireguard_update_package_index: true
+openwrt_wireguard_restart_network_after_package_install: true
+openwrt_wireguard_default_site_id: "{{ wireguard_site_id | default('') }}"
+openwrt_wireguard_default_group: "{{ ('wireguard_' ~ openwrt_wireguard_default_site_id) if (openwrt_wireguard_default_site_id | length > 0) else '' }}"
+openwrt_wireguard_default_enabled: "{{ openwrt_wireguard_default_site_id | length > 0 and openwrt_wireguard_default_group in group_names }}"
+openwrt_wireguard_enabled: "{{ openwrt_wireguard_default_enabled }}"
+openwrt_wireguard_site_id: "{{ openwrt_wireguard_default_site_id }}"
+openwrt_wireguard_restart_network: true
+openwrt_wireguard_wait_for_ssh_after_network_reload: true
+openwrt_wireguard_restart_firewall: true
+openwrt_wireguard_hide_apply_log: true
+openwrt_wireguard_failover_site_id: "{{ openwrt_wireguard_default_site_id }}"
+openwrt_wireguard_failover_instance_name: "wg-{{ openwrt_wireguard_failover_site_id }}-endpoint-failover"
+openwrt_wireguard_failover_script_path: "/usr/local/sbin/{{ openwrt_wireguard_failover_instance_name }}"
+openwrt_wireguard_failover_service_path: "/etc/init.d/{{ openwrt_wireguard_failover_instance_name }}"
+openwrt_wireguard_failover_service_enabled: true
+openwrt_wireguard_failover_service_interval_seconds: 10
+wireguard_hub_public_key: "{{ wireguard_site.hub_public_key | mandatory }}"

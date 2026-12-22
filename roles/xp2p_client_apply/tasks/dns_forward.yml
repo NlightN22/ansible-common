@@ -1,0 +1,32 @@
+---
+- name: Validate native XP2P DNS forwarding operation
+  ansible.builtin.assert:
+    that:
+      - xp2p_client_dns_forward_operation | default('healthcheck') in ['apply', 'healthcheck']
+
+- name: Read the DNS forwarding state
+  ansible.builtin.include_tasks: dns_forward_observe.yml
+
+- name: Reconcile declared DNS forwards through the native XP2P CLI
+  ansible.builtin.raw: >-
+    xp2p client dns-forward {{ 'remove' if item.state == 'absent' else 'add' }}
+    --domain {{ item.domain | quote }} --quiet
+    {% if item.state == 'present' %}--target {{ item.target | quote }}{% endif %}
+    {% if item.state == 'present' and item.intercept %}--intercept{% endif %}
+  loop: "{{ xp2p_client_dns_forward_plan.changes }}"
+  loop_control:
+    label: "{{ item.domain }}"
+  changed_when: true
+  when: xp2p_client_dns_forward_operation | default('healthcheck') == 'apply'
+
+- name: Observe DNS forwarding after changes
+  ansible.builtin.include_tasks: dns_forward_observe.yml
+  when:
+    - xp2p_client_dns_forward_operation | default('healthcheck') == 'apply'
+    - xp2p_client_dns_forward_plan.changes | length > 0
+
+- name: Require the declared DNS forwarding state
+  ansible.builtin.assert:
+    that:
+      - xp2p_client_dns_forward_plan.changes | length == 0
+    fail_msg: "Modeled XP2P DNS forwarding differs: {{ xp2p_client_dns_forward_plan.changes | map(attribute='domain') | list }}"

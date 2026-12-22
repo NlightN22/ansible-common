@@ -57,3 +57,9 @@
   when: >-
     'geoip:' in (xp2p_openwrt_policy_plan.routing_fragment | to_json)
     or 'geosite:' in (xp2p_openwrt_policy_plan.routing_fragment | to_json)
+
+- name: Build optional multi-policy intercept and failover runtime
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_runtime_plan: >-
+      {{ xp2p_openwrt_policy_document.openwrt_router
+         | ansible_common.core.xp2p_policy_runtime(xp2p_openwrt_policy_plan) }}

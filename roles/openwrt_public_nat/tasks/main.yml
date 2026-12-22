@@ -1,0 +1,239 @@
+---
+- name: Validate OpenWrt public NAT model
+  ansible.builtin.assert:
+    that:
+      - openwrt_public_nat_src_zone | length > 0
+      - openwrt_public_nat_dest_zone | length > 0
+      - openwrt_public_nat_redirects | length > 0
+      - openwrt_public_nat_redirects | map(attribute='section') | list | unique | length == openwrt_public_nat_redirects | length
+      - openwrt_public_nat_redirects | selectattr('proto', 'defined') | list | length == openwrt_public_nat_redirects | length
+      - openwrt_public_nat_redirects | selectattr('src_dport', 'defined') | list | length == openwrt_public_nat_redirects | length
+      - openwrt_public_nat_redirects | selectattr('dest_ip', 'defined') | list | length == openwrt_public_nat_redirects | length
+      - openwrt_public_nat_rule_enabled is boolean
+    fail_msg: "OpenWrt public NAT redirects must define unique section, proto, src_dport, and dest_ip."
+
+- name: Validate source-restricted public NAT redirects
+  ansible.builtin.assert:
+    that:
+      - item.src_ip is defined
+      - item.src_ip | length > 0
+    fail_msg: "Public NAT redirect {{ item.section }} is marked source_restricted but has no src_ip list."
+  loop: "{{ openwrt_public_nat_redirects }}"
+  when: item.source_restricted | default(false) | bool
+
+- name: Prepare rollback files for OpenWrt public NAT
+  ansible.builtin.include_role:
+    name: openwrt_rollback
+  vars:
+    openwrt_rollback_paths: "{{ openwrt_public_nat_rollback_paths }}"
+  when: openwrt_public_nat_apply | bool
+
+- name: Arm rollback before OpenWrt public NAT changes
+  ansible.builtin.include_role:
+    name: openwrt_rollback
+    tasks_from: arm
+  when: openwrt_public_nat_apply | bool
+
+- name: Render OpenWrt public NAT UCI commands
+  ansible.builtin.set_fact:
+    openwrt_public_nat_uci_script: |
+      set -eu
+
+      before_firewall="$(md5sum /etc/config/firewall 2>/dev/null | awk '{print $1}')"
+
+      {% for redirect in openwrt_public_nat_redirects + openwrt_public_nat_hairpin_redirects %}
+      uci -q delete "firewall.{{ redirect.section }}" || true
+      uci set "firewall.{{ redirect.section }}=redirect"
+      uci set "firewall.{{ redirect.section }}.name={{ redirect.name | default(openwrt_public_nat_managed_tag ~ '-' ~ redirect.section) }}"
+      uci set "firewall.{{ redirect.section }}.target=DNAT"
+      uci set "firewall.{{ redirect.section }}.enabled={{ '1' if openwrt_public_nat_rule_enabled else '0' }}"
+      uci set "firewall.{{ redirect.section }}.family=ipv4"
+      uci set "firewall.{{ redirect.section }}.src={{ redirect.src | default(openwrt_public_nat_src_zone) }}"
+      uci set "firewall.{{ redirect.section }}.dest={{ redirect.dest | default(openwrt_public_nat_dest_zone) }}"
+      uci set "firewall.{{ redirect.section }}.proto={{ redirect.proto }}"
+      uci set "firewall.{{ redirect.section }}.src_dport={{ redirect.src_dport }}"
+      uci set "firewall.{{ redirect.section }}.dest_ip={{ redirect.dest_ip }}"
+      {% if redirect.dest_port is defined %}
+      uci set "firewall.{{ redirect.section }}.dest_port={{ redirect.dest_port }}"
+      {% else %}
+      uci -q delete "firewall.{{ redirect.section }}.dest_port" || true
+      {% endif %}
+      {% if redirect.src_ip is defined %}
+      uci -q delete "firewall.{{ redirect.section }}.src_ip" || true
+      uci set "firewall.{{ redirect.section }}.src_ip={{ redirect.src_ip | join(' ') }}"
+      {% else %}
+      uci -q delete "firewall.{{ redirect.section }}.src_ip" || true
+      {% endif %}
+      {% if redirect.src_dip is defined %}
+      uci set "firewall.{{ redirect.section }}.src_dip={{ redirect.src_dip }}"
+      {% else %}
+      uci -q delete "firewall.{{ redirect.section }}.src_dip" || true
+      {% endif %}
+
+      {% endfor %}
+      {% for nat in openwrt_public_nat_hairpin_masquerades %}
+      uci -q delete "firewall.{{ nat.section }}" || true
+      uci set "firewall.{{ nat.section }}=nat"
+      uci set "firewall.{{ nat.section }}.name={{ nat.name | default(openwrt_public_nat_managed_tag ~ '-' ~ nat.section) }}"
+      uci set "firewall.{{ nat.section }}.target=MASQUERADE"
+      uci set "firewall.{{ nat.section }}.enabled={{ '1' if openwrt_public_nat_rule_enabled else '0' }}"
+      uci set "firewall.{{ nat.section }}.family=ipv4"
+      uci set "firewall.{{ nat.section }}.src={{ nat.src | default(openwrt_public_nat_dest_zone) }}"
+      uci set "firewall.{{ nat.section }}.proto={{ nat.proto }}"
+      uci set "firewall.{{ nat.section }}.dest_ip={{ nat.dest_ip }}"
+      uci set "firewall.{{ nat.section }}.dest_port={{ nat.dest_port }}"
+
+      {% endfor %}
+      uci commit firewall
+
+      after_firewall="$(md5sum /etc/config/firewall 2>/dev/null | awk '{print $1}')"
+      if [ "$before_firewall" != "$after_firewall" ]; then
+        /etc/init.d/firewall restart
+        echo changed=true
+      else
+        echo changed=false
+      fi
+
+- name: Show OpenWrt public NAT UCI commands
+  ansible.builtin.debug:
+    msg: "{{ openwrt_public_nat_uci_script.split('\n') }}"
+  when: not openwrt_public_nat_apply | bool
+
+- name: Capture OpenWrt firewall checksum before public NAT apply
+  ansible.builtin.raw: "md5sum /etc/config/firewall 2>/dev/null | awk '{print $1}'"
+  register: openwrt_public_nat_before_checksum
+  changed_when: false
+  when: openwrt_public_nat_apply | bool
+
+- name: Remove obsolete OpenWrt public NAT sections
+  ansible.builtin.raw: "uci -q delete firewall.{{ item }} || true"
+  loop: "{{ openwrt_public_nat_absent_sections }}"
+  changed_when: true
+  when: openwrt_public_nat_apply | bool
+
+- name: Apply OpenWrt public NAT redirect sections
+  ansible.builtin.raw: |
+    set -eu
+    uci -q delete "firewall.{{ item.section }}" || true
+    uci set "firewall.{{ item.section }}=redirect"
+    uci set "firewall.{{ item.section }}.name={{ item.name | default(openwrt_public_nat_managed_tag ~ '-' ~ item.section) }}"
+    uci set "firewall.{{ item.section }}.target=DNAT"
+    uci set "firewall.{{ item.section }}.enabled={{ '1' if openwrt_public_nat_rule_enabled else '0' }}"
+    uci set "firewall.{{ item.section }}.family=ipv4"
+    uci set "firewall.{{ item.section }}.src={{ item.src | default(openwrt_public_nat_src_zone) }}"
+    uci set "firewall.{{ item.section }}.dest={{ item.dest | default(openwrt_public_nat_dest_zone) }}"
+    uci set "firewall.{{ item.section }}.proto={{ item.proto }}"
+    uci set "firewall.{{ item.section }}.src_dport={{ item.src_dport }}"
+    uci set "firewall.{{ item.section }}.dest_ip={{ item.dest_ip }}"
+    {% if item.dest_port is defined %}
+    uci set "firewall.{{ item.section }}.dest_port={{ item.dest_port }}"
+    {% else %}
+    uci -q delete "firewall.{{ item.section }}.dest_port" || true
+    {% endif %}
+    {% if item.src_ip is defined %}
+    uci -q delete "firewall.{{ item.section }}.src_ip" || true
+    uci set "firewall.{{ item.section }}.src_ip={{ item.src_ip | join(' ') }}"
+    {% else %}
+    uci -q delete "firewall.{{ item.section }}.src_ip" || true
+    {% endif %}
+    {% if item.src_dip is defined %}
+    uci set "firewall.{{ item.section }}.src_dip={{ item.src_dip }}"
+    {% else %}
+    uci -q delete "firewall.{{ item.section }}.src_dip" || true
+    {% endif %}
+  loop: "{{ openwrt_public_nat_redirects + openwrt_public_nat_hairpin_redirects }}"
+  changed_when: true
+  when: openwrt_public_nat_apply | bool
+
+- name: Apply OpenWrt public NAT masquerade sections
+  ansible.builtin.raw: |
+    set -eu
+    uci -q delete "firewall.{{ item.section }}" || true
+    uci set "firewall.{{ item.section }}=nat"
+    uci set "firewall.{{ item.section }}.name={{ item.name | default(openwrt_public_nat_managed_tag ~ '-' ~ item.section) }}"
+    uci set "firewall.{{ item.section }}.target=MASQUERADE"
+    uci set "firewall.{{ item.section }}.enabled={{ '1' if openwrt_public_nat_rule_enabled else '0' }}"
+    uci set "firewall.{{ item.section }}.family=ipv4"
+    uci set "firewall.{{ item.section }}.src={{ item.src | default(openwrt_public_nat_dest_zone) }}"
+    uci set "firewall.{{ item.section }}.proto={{ item.proto }}"
+    uci set "firewall.{{ item.section }}.dest_ip={{ item.dest_ip }}"
+    uci set "firewall.{{ item.section }}.dest_port={{ item.dest_port }}"
+  loop: "{{ openwrt_public_nat_hairpin_masquerades }}"
+  changed_when: true
+  when: openwrt_public_nat_apply | bool
+
+- name: Commit OpenWrt public NAT firewall changes
+  ansible.builtin.raw: |
+    set -eu
+    uci commit firewall
+    after_firewall="$(md5sum /etc/config/firewall 2>/dev/null | awk '{print $1}')"
+    if [ "{{ openwrt_public_nat_before_checksum.stdout | trim }}" != "$after_firewall" ]; then
+      /etc/init.d/firewall restart
+      echo changed=true
+    else
+      echo changed=false
+    fi
+  register: openwrt_public_nat_apply_result
+  changed_when: "'changed=true' in openwrt_public_nat_apply_result.stdout"
+  when: openwrt_public_nat_apply | bool
+
+- name: Refresh SSH connection after OpenWrt public NAT apply
+  when: openwrt_public_nat_apply | bool
+  block:
+    - name: Wait for SSH after OpenWrt public NAT apply
+      ansible.builtin.wait_for:
+        host: "{{ ansible_host | default(inventory_hostname) }}"
+        port: "{{ ansible_port | default(22) }}"
+        search_regex: SSH-
+        delay: 3
+        sleep: 5
+        timeout: "{{ openwrt_rollback_soft_delay_seconds | int - 15 }}"
+      delegate_to: localhost
+
+- name: Check OpenWrt fw4 public NAT ruleset
+  ansible.builtin.raw: "fw4 check 2>&1"
+  register: openwrt_public_nat_fw4_check
+  changed_when: false
+  failed_when: >-
+    openwrt_public_nat_fw4_check.rc != 0
+    or 'skipped due to invalid options' in openwrt_public_nat_fw4_check.stdout
+    or 'must not be a list' in openwrt_public_nat_fw4_check.stdout
+  when: openwrt_public_nat_apply | bool
+
+- name: Verify OpenWrt public NAT rules
+  ansible.builtin.raw: |
+    set -eu
+    {% for redirect in openwrt_public_nat_redirects + openwrt_public_nat_hairpin_redirects %}
+    test "$(uci -q get firewall.{{ redirect.section }}.target)" = "DNAT"
+    test "$(uci -q get firewall.{{ redirect.section }}.enabled)" = "{{ '1' if openwrt_public_nat_rule_enabled else '0' }}"
+    test "$(uci -q get firewall.{{ redirect.section }}.src)" = "{{ redirect.src | default(openwrt_public_nat_src_zone) }}"
+    test "$(uci -q get firewall.{{ redirect.section }}.dest)" = "{{ redirect.dest | default(openwrt_public_nat_dest_zone) }}"
+    test "$(uci -q get firewall.{{ redirect.section }}.proto)" = "{{ redirect.proto }}"
+    test "$(uci -q get firewall.{{ redirect.section }}.src_dport)" = "{{ redirect.src_dport }}"
+    test "$(uci -q get firewall.{{ redirect.section }}.dest_ip)" = "{{ redirect.dest_ip }}"
+    {% if redirect.dest_port is defined %}
+    test "$(uci -q get firewall.{{ redirect.section }}.dest_port)" = "{{ redirect.dest_port }}"
+    {% endif %}
+    {% if redirect.src_ip is defined %}
+    {% for source_ip in redirect.src_ip %}
+    test "$(uci -q get firewall.{{ redirect.section }}.src_ip)" = "{{ source_ip }}"
+    {% endfor %}
+    {% endif %}
+    {% endfor %}
+    {% for nat in openwrt_public_nat_hairpin_masquerades %}
+    test "$(uci -q get firewall.{{ nat.section }}.target)" = "MASQUERADE"
+    test "$(uci -q get firewall.{{ nat.section }}.enabled)" = "{{ '1' if openwrt_public_nat_rule_enabled else '0' }}"
+    test "$(uci -q get firewall.{{ nat.section }}.src)" = "{{ nat.src | default(openwrt_public_nat_dest_zone) }}"
+    test "$(uci -q get firewall.{{ nat.section }}.proto)" = "{{ nat.proto }}"
+    test "$(uci -q get firewall.{{ nat.section }}.dest_ip)" = "{{ nat.dest_ip }}"
+    test "$(uci -q get firewall.{{ nat.section }}.dest_port)" = "{{ nat.dest_port }}"
+    {% endfor %}
+    echo verified=true
+  changed_when: false
+  when: openwrt_public_nat_apply | bool
+
+- name: Cancel rollback after OpenWrt public NAT verification
+  ansible.builtin.include_role:
+    name: openwrt_rollback
+    tasks_from: cancel
+  when: openwrt_public_nat_apply | bool

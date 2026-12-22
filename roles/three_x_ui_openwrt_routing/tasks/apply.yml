@@ -22,7 +22,7 @@
 
 - name: Render 3x-ui OpenWrt routing template on control host
   ansible.builtin.template:
-    src: "{{ playbook_dir }}/../../{{ openwrt_xp2p_three_x_ui_routing.routing_template }}"
+    src: "{{ openwrt_xp2p_three_x_ui_routing.routing_template }}"
     dest: "{{ openwrt_xp2p_three_x_ui_routing_cache_dir }}/{{ openwrt_xp2p_three_x_ui_routing_star.id }}/routing.rules.after-xp2p-managed.json"
     mode: "0644"
   vars:

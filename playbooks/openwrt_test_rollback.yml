@@ -1,0 +1,135 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt:&' ~ (target_group | mandatory) }}"
+
+- name: Test two-stage OpenWrt rollback
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt:&' ~ (target_group | mandatory) }}"
+  gather_facts: false
+
+  vars:
+    openwrt_rollback_test_mode: prepare
+    openwrt_rollback_test_managed_file: /etc/ansible-rollback/test-managed.conf
+
+  pre_tasks:
+    - name: Validate rollback test mode
+      ansible.builtin.assert:
+        that:
+          - openwrt_rollback_test_mode in ['prepare', 'soft', 'hard']
+        fail_msg: "openwrt_rollback_test_mode must be one of: prepare, soft, hard"
+
+    - name: Remember configured rollback paths
+      ansible.builtin.set_fact:
+        openwrt_rollback_configured_paths: "{{ openwrt_rollback_paths | default([]) }}"
+
+    - name: Create harmless managed test file
+      ansible.builtin.raw: |
+        mkdir -p "$(dirname {{ openwrt_rollback_test_managed_file }})"
+        printf '%s\n' 'rollback-baseline' > {{ openwrt_rollback_test_managed_file }}
+      changed_when: true
+
+    - name: Prepare rollback guard and persistent backups
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+      vars:
+        openwrt_rollback_paths: "{{ openwrt_rollback_configured_paths + [openwrt_rollback_test_managed_file] }}"
+
+  tasks:
+    - name: Check rollback layout after prepare
+      ansible.builtin.raw: |
+        test -d {{ openwrt_rollback_runtime_dir }} && echo runtime_dir_exists
+        test -x {{ openwrt_rollback_script }} && echo script_executable
+        test ! -f {{ openwrt_rollback_marker_path }} && echo marker_absent
+        test -d {{ openwrt_rollback_persistent_dir }} && echo persistent_dir_exists
+        test -d {{ openwrt_rollback_backup_dir }} && echo backup_dir_exists
+        test -f {{ openwrt_rollback_log_path }} && echo log_exists
+        for path in {{ (openwrt_rollback_configured_paths + [openwrt_rollback_test_managed_file]) | join(' ') }}; do
+          backup="{{ openwrt_rollback_backup_dir }}${path}.backup"
+          test -f "$backup" && echo "backup_exists:$backup"
+        done
+      register: openwrt_rollback_prepare_check
+      changed_when: false
+
+    - name: Show rollback layout check
+      ansible.builtin.debug:
+        var: openwrt_rollback_prepare_check.stdout_lines
+
+    - name: Run soft rollback test
+      when: openwrt_rollback_test_mode == 'soft'
+      block:
+        - name: Arm rollback guard for soft test
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_rollback
+            tasks_from: arm
+
+        - name: Change harmless managed test file
+          ansible.builtin.raw: "printf '%s\n' 'rollback-mutated-soft' > {{ openwrt_rollback_test_managed_file }}"
+          changed_when: true
+
+        - name: Wait for soft rollback stage
+          ansible.builtin.pause:
+            seconds: "{{ (openwrt_rollback_soft_delay_seconds | int) + 15 }}"
+
+        - name: Check soft rollback result before hard stage
+          ansible.builtin.raw: |
+            test -f {{ openwrt_rollback_marker_path }} && echo marker_still_armed
+            grep -qx 'rollback-baseline' {{ openwrt_rollback_test_managed_file }} && echo harmless_file_restored
+            tail -n 40 {{ openwrt_rollback_log_path }}
+          register: openwrt_rollback_soft_check
+          changed_when: false
+
+        - name: Show soft rollback check
+          ansible.builtin.debug:
+            var: openwrt_rollback_soft_check.stdout_lines
+
+        - name: Cancel rollback guard after successful soft test
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_rollback
+            tasks_from: cancel
+
+    - name: Run hard rollback reboot test
+      when: openwrt_rollback_test_mode == 'hard'
+      block:
+        - name: Arm rollback guard for hard test
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_rollback
+            tasks_from: arm
+
+        - name: Change harmless managed test file
+          ansible.builtin.raw: "printf '%s\n' 'rollback-mutated-hard' > {{ openwrt_rollback_test_managed_file }}"
+          changed_when: true
+
+        - name: Wait until hard rollback should have rebooted the router
+          ansible.builtin.pause:
+            seconds: "{{ (openwrt_rollback_soft_delay_seconds | int) + (openwrt_rollback_hard_delay_seconds | int) + 30 }}"
+
+        - name: Wait for SSH after hard rollback reboot
+          ansible.builtin.wait_for:
+            host: "{{ ansible_host | default(inventory_hostname) }}"
+            port: "{{ ansible_port | default(22) }}"
+            search_regex: SSH-
+            delay: 5
+            sleep: 10
+            timeout: 300
+          delegate_to: localhost
+
+        - name: Reset SSH connection after hard rollback reboot
+          ansible.builtin.meta: reset_connection
+
+        - name: Check router state after hard rollback reboot
+          ansible.builtin.raw: |
+            uptime
+            cat /proc/sys/kernel/hostname
+            cat /etc/openwrt_release
+            grep -qx 'rollback-baseline' {{ openwrt_rollback_test_managed_file }} && echo harmless_file_restored
+            test ! -f {{ openwrt_rollback_marker_path }} && echo marker_absent
+            test -f {{ openwrt_rollback_log_path }} && echo log_exists
+            /etc/init.d/network status || true
+            /etc/init.d/firewall status || true
+          register: openwrt_rollback_hard_check
+          changed_when: false
+
+        - name: Show hard rollback check
+          ansible.builtin.debug:
+            var: openwrt_rollback_hard_check.stdout_lines

@@ -1,0 +1,191 @@
+#!/bin/sh
+# Platform owner for UCI-visible multi-policy LAN interception. Never edits Xray.
+set -eu
+[ "$#" = 2 ] || { echo 'usage: intercept-control preflight|apply|enable|disable|status|audit|healthcheck CONFIG' >&2; exit 2; }
+action=$1 config=$2
+spec=$(jq -ec '.intercept' "$config")
+field() { printf '%s' "$spec" | jq -er ".$1"; }
+mark=$(field fwmark) table=$(field table) priority=$(field priority)
+interface=$(field interface) lan_if=$(field lan_interface) lan=$(field lan_zone)
+lan_network=$(printf '%s' "$spec" | jq -r '.lan_network // "lan"')
+zone=$(field zone) rule=$(field rule_section) route=$(field route_section)
+prefix=$(field firewall_rule_section) set_name="${prefix}_private"
+firewall_service=${INTERCEPT_FIREWALL_SERVICE:-/etc/init.d/firewall}
+changed=false firewall_changed=false network_changed=false dry=false
+get() { uci -q get "$1" 2>/dev/null || true; }
+fail() { echo "$*" >&2; exit 1; }
+enabled() {
+    [ "$(get "network.$rule")" = rule ] && [ "$(get "network.$rule.disabled")" != 1 ] || return 1
+    for suffix in tcp udp_1_52 udp_54_122 udp_124_65535; do
+        [ "$(get "firewall.${prefix}_${suffix}")" = rule ] &&
+        [ "$(get "firewall.${prefix}_${suffix}.enabled")" != 0 ] || return 1
+    done
+}
+if [ "$action" = status ]; then
+    value=false; enabled && value=true
+    printf '{"enabled":%s}\n' "$value"
+    exit 0
+fi
+case "$action" in preflight|apply|enable|disable|audit|healthcheck) ;; *) exit 2 ;; esac
+rules=$(ip -4 rule show priority "$priority")
+if [ -n "$rules" ]; then
+    printf '%s\n' "$rules" | awk -v mark="$mark" -v table="$table" '
+      { good=0; for(i=1;i<=NF;i++) if($i=="fwmark" && ($(i+1)==mark || $(i+1)==mark "/0xffffffff")) good++;
+        for(i=1;i<=NF;i++) if($i=="lookup" && $(i+1)==table) good++;
+        if(good!=2 || $2!="from" || $3!="all" || $0 ~ /not /) exit 1 }' || fail 'Reserved intercept priority has an unrelated owner'
+fi
+existing_route=$(ip -4 route show table "$table" default 2>/dev/null || true)
+if [ -n "$existing_route" ]; then
+    printf '%s\n' "$existing_route" | grep -F "dev $interface" >/dev/null || fail 'Intercept table default has an unrelated owner'
+fi
+peer=${SSH_CONNECTION:-}
+peer=${peer%% *}
+if [ -n "$peer" ]; then
+    path=$(ip -4 route get "$peer" 2>/dev/null || true)
+    printf '%s\n' "$path" | grep -F "dev $interface" >/dev/null && fail 'SSH control path already traverses the selected TUN'
+fi
+if [ "$action" = preflight ]; then
+    [ -n "$peer" ] || fail 'An active SSH peer is required for interception preflight'
+    output=$(nft list chain inet fw4 mangle_output) || fail 'Cannot inspect router output marking'
+    if printf '%s\n' "$output" | grep -E 'mark set|ct mark set' >/dev/null; then
+        fail 'Router output has marking rules requiring an explicit ownership review'
+    fi
+    # Record bounded routing evidence, never UCI secrets or full client config.
+    all_rules=$(ip -4 rule show)
+    routes=$(ip -4 route show table all)
+    jq -n --arg all_rules "$all_rules" --arg routes "$routes" --arg priority "$priority" --arg interface "$interface" --arg ssh_peer "$peer" \
+        --arg rules "$rules" '{priority:$priority, interface:$interface, ssh_peer:$ssh_peer, live_rules:$rules, all_rules:$all_rules, routes:$routes, router_output_marked:false}'
+    exit 0
+fi
+case "$action" in audit|healthcheck) dry=true ;; esac
+if [ "$dry" = false ]; then
+    [ -z "$(uci changes firewall)" ] && [ -z "$(uci changes network)" ] || fail 'Uncommitted operator UCI changes must be resolved first'
+fi
+set_value() {
+    key=$1 value=$2
+    if [ "$(get "$key")" != "$value" ]; then
+        changed=true
+        case "$key" in firewall.*) firewall_changed=true ;; network.*) network_changed=true ;; esac
+        [ "$dry" = true ] || uci set "$key=$value"
+    fi
+}
+section() {
+    key=$1 type=$2 current=$(get "$1")
+    [ -z "$current" ] || [ "$current" = "$type" ] || fail "Section $key has another type"
+    set_value "$key" "$type"
+}
+set_list() {
+    key=$1 values=$2
+    current=$(get "$key" | tr ' ' '\n' | sort -u)
+    desired=$(printf '%s\n' "$values" | tr ' ' '\n' | sed '/^$/d' | sort -u)
+    if [ "$current" != "$desired" ]; then
+        changed=true; firewall_changed=true
+        if [ "$dry" = false ]; then
+            uci -q delete "$key" 2>/dev/null || true
+            for value in $desired; do uci add_list "$key=$value"; done
+        fi
+    fi
+}
+commit() {
+    [ "$dry" = false ] || return 0
+    if [ "$network_changed" = true ]; then uci commit network; fi
+    if [ "$firewall_changed" = true ]; then uci commit firewall; "$firewall_service" reload; fi
+}
+reconcile_live() {
+    want=$1
+    current=$(ip -4 rule show priority "$priority")
+    if [ "$want" = enable ]; then
+        if [ -z "$existing_route" ]; then
+            ip -4 route replace default dev "$interface" table "$table"
+        fi
+        if [ "$(printf '%s\n' "$current" | grep -c .)" = 1 ] &&
+            printf '%s\n' "$current" | grep -F "iif $lan_if" >/dev/null; then return 0; fi
+    fi
+    while ip -4 rule show priority "$priority" | grep -q .; do
+        ip -4 rule del priority "$priority" fwmark "$mark/0xffffffff" table "$table"
+    done
+    if [ "$want" = enable ]; then
+        ip -4 rule add priority "$priority" iif "$lan_if" fwmark "$mark/0xffffffff" table "$table"
+    elif [ -n "$existing_route" ]; then
+        ip -4 route del default dev "$interface" table "$table"
+    fi
+}
+state=disable; enabled && state=enable
+if [ "$action" = enable ] || [ "$action" = disable ]; then state=$action; fi
+disabled=1 enabled_flag=0
+if [ "$state" = enable ]; then disabled=0; enabled_flag=1; fi
+if [ "$action" = apply ] || [ "$dry" = true ]; then
+    # Adopt the zone already owning xp2pc instead of creating a second zone.
+    zone_section=$zone
+    for entry in $(uci show firewall | sed -n 's/^firewall\.\([^=]*\)=zone$/\1/p'); do
+        [ "$(get "firewall.$entry.name")" != "$zone" ] || zone_section=$entry
+    done
+    if [ -n "$(get "firewall.$zone_section")" ]; then
+        case " $(get "firewall.$zone_section.network") " in
+            *" $interface "*) ;; *) fail 'Selected firewall zone does not own the TUN interface' ;;
+        esac
+    else
+        section "firewall.$zone_section" zone
+        for option in name="$zone" input=REJECT output=ACCEPT forward=REJECT; do
+            set_value "firewall.$zone_section.${option%%=*}" "${option#*=}"
+        done
+        set_list "firewall.$zone_section.network" "$interface"
+    fi
+    forwarding="lan_to_$zone"
+    section "firewall.$forwarding" forwarding
+    set_value "firewall.$forwarding.src" "$lan"
+    set_value "firewall.$forwarding.dest" "$zone"
+    section "firewall.$set_name" ipset
+    set_value "firewall.$set_name.name" "$set_name"
+    set_value "firewall.$set_name.family" ipv4
+    set_value "firewall.$set_name.enabled" 1
+    set_list "firewall.$set_name.match" dest_net
+    exclusions=$(printf '%s' "$spec" | jq -r '.private_cidrs[]')
+    addresses=$(ip -o -4 address show | awk '{split($4, address, "/"); print address[1] "/32"}')
+    gateways=$(ip -4 route show table main | awk '{for(i=1;i<NF;i++) if($i=="via") print $(i+1) "/32"}')
+    connected=$(ip -4 route show table main scope link | awk '$1 ~ /^[0-9]+\./ && $1 != "default" {print $1}')
+    resolvers=$(awk '/^nameserver / && $2 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$/ {print $2 "/32"}' \
+        /tmp/resolv.conf.d/resolv.conf.auto /tmp/resolv.conf.auto 2>/dev/null || true)
+    wireguard_endpoints=
+    if command -v wg >/dev/null; then
+        wireguard_endpoints=$(wg show all endpoints | awk '$3 ~ /^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+:/ {split($3,a,":"); print a[1] "/32"}')
+    fi
+    set_list "firewall.$set_name.entry" "$exclusions $addresses $gateways $connected $resolvers $wireguard_endpoints ${peer:+$peer/32}"
+    for suffix in tcp udp_1_52 udp_54_122 udp_124_65535; do
+        name="${prefix}_$suffix"
+        section "firewall.$name" rule
+        protocol=udp ports=
+        case "$suffix" in tcp) protocol=tcp ;; udp_1_52) ports=1-52 ;; udp_54_122) ports=54-122 ;; udp_124_65535) ports=124-65535 ;; esac
+        for option in name="XP2P policy interception $suffix" family=ipv4 src="$lan" dest='*' \
+            proto="$protocol" ipset="!$set_name dest" target=MARK set_mark="$mark"; do
+            set_value "firewall.$name.${option%%=*}" "${option#*=}"
+        done
+        if [ -n "$ports" ]; then set_value "firewall.$name.dest_port" "$ports"; fi
+    done
+    section "network.$rule" rule
+    set_value "network.$rule.mark" "$mark/0xffffffff"
+    set_value "network.$rule.lookup" "$table"
+    set_value "network.$rule.priority" "$priority"
+    set_value "network.$rule.in" "$lan_network"
+    section "network.$route" route
+    set_value "network.$route.target" 0.0.0.0/0
+    set_value "network.$route.interface" "$interface"
+    set_value "network.$route.table" "$table"
+fi
+if [ "$dry" = false ] && [ "$state" = enable ]; then reconcile_live enable; fi
+for suffix in tcp udp_1_52 udp_54_122 udp_124_65535; do
+    set_value "firewall.${prefix}_$suffix.enabled" "$enabled_flag"
+done
+set_value "network.$rule.disabled" "$disabled"
+set_value "network.$route.disabled" "$disabled"
+if [ "$dry" = false ]; then
+    if [ "$state" = disable ]; then reconcile_live disable; fi
+    commit
+else
+    if [ "$state" = enable ]; then
+        [ -n "$rules" ] && [ -n "$existing_route" ] || changed=true
+    elif [ -n "$rules" ]; then changed=true; fi
+fi
+enabled_json=false; [ "$enabled_flag" = 0 ] || enabled_json=true
+printf '{"changed":%s,"enabled":%s}\n' "$changed" "$enabled_json"
+if [ "$action" = healthcheck ]; then [ "$changed" = false ]; fi

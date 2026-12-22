@@ -1,0 +1,12 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+
+- name: Collect OpenWrt configuration backups
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+  gather_facts: false
+
+  roles:
+    - ansible_common.core.openwrt_config_backup

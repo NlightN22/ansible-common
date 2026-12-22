@@ -1,0 +1,100 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ xp2p_dat_refresh_openwrt_hosts | default('openwrt') }}"
+
+- name: Prepare XP2P client dat cache
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  pre_tasks:
+    - name: Load source model for XP2P dat refresh
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/three_x_ui/{{ three_x_ui_star_id | mandatory }}.yml"
+
+    - name: Build XP2P dat refresh model from selected source model
+      ansible.builtin.set_fact:
+        xp2p_dat_refresh_model:
+          id: "{{ three_x_ui_star.id | default(three_x_ui_star_id) }}"
+          remote_dat_dir: "{{ three_x_ui_star.openwrt_routing.remote_dat_dir | default(xp2p_dat_refresh_remote_dat_dir | default('/etc/xp2p/bin')) }}"
+          dat_files: "{{ three_x_ui_star.openwrt_routing.dat_files | default([]) }}"
+          dat_max_age_days: "{{ three_x_ui_star.openwrt_routing.dat_max_age_days | default(xp2p_dat_refresh_max_age_days | default(14)) }}"
+          socks_port: "{{ three_x_ui_star.openwrt_routing.socks_port | default(0) }}"
+
+    - name: Validate XP2P dat refresh cache model
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_star.openwrt_routing.enabled | default(false) | bool
+          - xp2p_dat_refresh_model.remote_dat_dir | default('') | length > 0
+          - xp2p_dat_refresh_model.dat_files | default([]) | length > 0
+        fail_msg: "The selected model does not define enabled XP2P dat files."
+
+  tasks:
+    - name: Download XP2P dat files once
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_openwrt_dat_refresh
+        tasks_from: cache
+
+- name: Refresh XP2P dat files on OpenWrt clients
+  hosts: "{{ xp2p_dat_refresh_openwrt_hosts | default((management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt') }}"
+  gather_facts: false
+  serial: 1
+  vars:
+    xp2p_dat_refresh_restart_service: true
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  pre_tasks:
+    - name: Load source model for XP2P dat refresh
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/three_x_ui/{{ three_x_ui_star_id | mandatory }}.yml"
+
+    - name: Select XP2P dat refresh client model
+      ansible.builtin.set_fact:
+        xp2p_dat_refresh_source_model: >-
+          {{
+            (
+              three_x_ui_star.clients
+              | selectattr('host', 'equalto', inventory_hostname)
+              | list
+            ) | first | default({})
+          }}
+
+    - name: Skip OpenWrt hosts outside selected XP2P dat refresh scope
+      ansible.builtin.meta: end_host
+      when:
+        - not (xp2p_dat_refresh_source_model.openwrt_routing.enabled | default(false) | bool)
+
+    - name: Load canonical OpenWrt router model for XP2P dat refresh
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+        name: xp2p_dat_refresh_router_document
+
+    - name: Build XP2P dat refresh client model from selected source model
+      ansible.builtin.set_fact:
+        xp2p_dat_refresh_model: >-
+          {{
+            {
+              'id': three_x_ui_star.id | default(three_x_ui_star_id),
+              'remote_dat_dir': xp2p_dat_refresh_source_routing.remote_dat_dir | default(xp2p_dat_refresh_router_dataplane.xp2p.remote_dat_dir | default('')),
+              'dat_files': xp2p_dat_refresh_source_routing.dat_files | default([]),
+              'dat_max_age_days': xp2p_dat_refresh_source_routing.dat_max_age_days | default(xp2p_dat_refresh_max_age_days | default(14)),
+              'socks_port': xp2p_dat_refresh_source_routing.socks_port | default(xp2p_dat_refresh_router_dataplane.xp2p.socks_port | default(0))
+            }
+          }}
+      vars:
+        xp2p_dat_refresh_router_dataplane: "{{ xp2p_dat_refresh_router_document.openwrt_router.dataplane | default({}) }}"
+        xp2p_dat_refresh_source_routing: >-
+          {{
+            three_x_ui_star.openwrt_routing | default({})
+            | combine(xp2p_dat_refresh_source_model.openwrt_routing | default({}), recursive=True)
+          }}
+
+  tasks:
+    - name: Refresh XP2P dat files
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_openwrt_dat_refresh
+        tasks_from: refresh

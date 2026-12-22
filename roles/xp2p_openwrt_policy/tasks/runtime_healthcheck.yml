@@ -1,0 +1,10 @@
+---
+- name: Check the model-owned interception controller without running a repair
+  ansible.builtin.raw: |
+    set -eu
+    /etc/init.d/xp2p-policy-{{ xp2p_openwrt_policy_runtime_plan.id }} running
+    /usr/libexec/openwrt-intercept-control healthcheck \
+      '{{ xp2p_openwrt_policy_runtime_config_dir }}/{{ xp2p_openwrt_policy_runtime_plan.id }}.json'
+    jq -e '.publication_ok and ([.policies[] | has("error") | not] | all)' \
+      '/var/lib/xp2p-policy/{{ xp2p_openwrt_policy_runtime_plan.id }}/state.json' >/dev/null
+  changed_when: false

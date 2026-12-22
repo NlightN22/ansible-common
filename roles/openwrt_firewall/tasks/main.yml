@@ -1,0 +1,112 @@
+---
+- name: Validate OpenWrt trusted firewall settings
+  ansible.builtin.assert:
+    that:
+      - openwrt_firewall_trusted_source_ips | length > 0
+      - openwrt_firewall_trusted_source_ips | unique | length == openwrt_firewall_trusted_source_ips | length
+      - openwrt_firewall_trusted_source_ips | select('match', '^([0-9]{1,3}\\.){3}[0-9]{1,3}(/[0-9]{1,2})?$') | list | length == openwrt_firewall_trusted_source_ips | length
+      - openwrt_firewall_trusted_rules | length > 0
+    fail_msg: "OpenWrt trusted firewall source IPs and rules must be configured."
+
+- name: Prepare rollback files for OpenWrt firewall
+  ansible.builtin.include_role:
+    name: openwrt_rollback
+
+- name: Arm rollback before OpenWrt firewall changes
+  ansible.builtin.include_role:
+    name: openwrt_rollback
+    tasks_from: arm
+
+- name: Configure trusted WAN access rules
+  ansible.builtin.raw: |
+    set -eu
+
+    before_firewall="$(md5sum /etc/config/firewall 2>/dev/null | awk '{print $1}')"
+
+    rule_matches_port() {
+      section="$1"
+      port="$2"
+      name="$(uci -q get "firewall.${section}.name" || true)"
+      src="$(uci -q get "firewall.${section}.src" || true)"
+      target="$(uci -q get "firewall.${section}.target" || true)"
+      dest_port="$(uci -q get "firewall.${section}.dest_port" || true)"
+
+      case "$port:$name" in
+    {% for rule in openwrt_firewall_trusted_rules %}
+        "{{ rule.dest_port }}:{{ rule.name }}") return 0 ;;
+    {% for legacy_name in openwrt_firewall_trusted_legacy_names[(rule.dest_port | string)] | default([]) %}
+        "{{ rule.dest_port }}:{{ legacy_name }}") return 0 ;;
+    {% endfor %}
+    {% endfor %}
+      esac
+
+      [ "$src" = "wan" ] || return 1
+      [ "$target" = "ACCEPT" ] || return 1
+      [ "$dest_port" = "$port" ] || return 1
+      return 0
+    }
+
+    delete_matching_rules() {
+      port="$1"
+      uci show firewall |
+        sed -n 's/^firewall\.\(@rule\[[0-9][0-9]*\]\)=rule$/\1/p' |
+        sed 's/[^0-9]//g' |
+        sort -nr |
+        while read -r index; do
+          [ -n "$index" ] || continue
+          section="@rule[$index]"
+          if rule_matches_port "$section" "$port"; then
+            uci -q delete "firewall.${section}"
+          fi
+        done
+    }
+
+    {% for rule in openwrt_firewall_trusted_rules %}
+    delete_matching_rules "{{ rule.dest_port }}"
+    uci -q delete "firewall.{{ rule.section }}" || true
+    uci set "firewall.{{ rule.section }}=rule"
+    uci set "firewall.{{ rule.section }}.name={{ rule.name }}"
+    uci set "firewall.{{ rule.section }}.src=wan"
+    uci set "firewall.{{ rule.section }}.proto=tcp"
+    uci set "firewall.{{ rule.section }}.dest_port={{ rule.dest_port }}"
+    uci set "firewall.{{ rule.section }}.target=ACCEPT"
+    uci set "firewall.{{ rule.section }}.family=ipv4"
+    uci -q delete "firewall.{{ rule.section }}.src_ip" || true
+    {% for source_ip in openwrt_firewall_trusted_source_ips %}
+    uci add_list "firewall.{{ rule.section }}.src_ip={{ source_ip }}"
+    {% endfor %}
+
+    {% endfor %}
+    uci commit firewall
+
+    after_firewall="$(md5sum /etc/config/firewall 2>/dev/null | awk '{print $1}')"
+    if [ "$before_firewall" != "$after_firewall" ]; then
+      /etc/init.d/firewall restart
+      echo changed=true
+    else
+      echo changed=false
+    fi
+  register: openwrt_firewall_trusted_apply
+  changed_when: "'changed=true' in openwrt_firewall_trusted_apply.stdout"
+
+- name: Verify trusted WAN access rules
+  ansible.builtin.raw: |
+    set -eu
+    {% for rule in openwrt_firewall_trusted_rules %}
+    test "$(uci -q get firewall.{{ rule.section }}.name)" = "{{ rule.name }}"
+    test "$(uci -q get firewall.{{ rule.section }}.src)" = "wan"
+    test "$(uci -q get firewall.{{ rule.section }}.proto)" = "tcp"
+    test "$(uci -q get firewall.{{ rule.section }}.dest_port)" = "{{ rule.dest_port }}"
+    test "$(uci -q get firewall.{{ rule.section }}.target)" = "ACCEPT"
+    test "$(uci -q get firewall.{{ rule.section }}.family)" = "ipv4"
+    {% for source_ip in openwrt_firewall_trusted_source_ips %}
+    uci -q get firewall.{{ rule.section }}.src_ip | tr ' ' '\n' | grep -qx "{{ source_ip }}"
+    {% endfor %}
+    {% endfor %}
+    echo verified=true
+  changed_when: false
+
+- name: Cancel rollback after OpenWrt firewall verification
+  ansible.builtin.include_role:
+    name: openwrt_rollback
+    tasks_from: cancel

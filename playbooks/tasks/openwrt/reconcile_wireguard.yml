@@ -1,0 +1,24 @@
+---
+- name: Load selected WireGuard architecture and transports
+  ansible.builtin.include_role:
+    name: ansible_common.core.model_load
+  vars:
+    architecture_model_files: >-
+      {{ [inventory_env_dir ~ '/models/wireguard/' ~ reconcile_wireguard_owner.site_id ~ '.yml']
+         + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml') }}
+
+- name: Normalize selected WireGuard member
+  ansible.builtin.include_role:
+    name: ansible_common.core.model_normalize
+  vars:
+    network_id: "{{ reconcile_wireguard_owner.site_id }}"
+
+- name: Reconcile selected endpoint script and service
+  ansible.builtin.include_role:
+    name: ansible_common.core.wireguard_openwrt_endpoint_failover_apply
+    tasks_from: "{{ 'main' if openwrt_endpoint_repair | default(true) | bool else 'audit' }}"
+
+- name: Verify model-owned endpoint behavior
+  ansible.builtin.include_role:
+    name: ansible_common.core.wireguard_openwrt_endpoint_failover_healthcheck
+  when: openwrt_endpoint_repair | default(true) | bool

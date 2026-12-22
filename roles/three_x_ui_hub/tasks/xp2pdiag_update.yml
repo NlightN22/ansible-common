@@ -1,0 +1,61 @@
+---
+- name: Validate xp2pdiag compose project
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_hub_project_dir | length > 0
+      - three_x_ui_hub_xp2pdiag_service_name | length > 0
+    fail_msg: "3x-ui xp2pdiag update requires a compose project directory and service name."
+
+- name: Check 3x-ui compose file exists
+  ansible.builtin.stat:
+    path: "{{ three_x_ui_hub_project_dir }}/docker-compose.yml"
+  register: three_x_ui_hub_xp2pdiag_compose_file
+
+- name: Validate 3x-ui compose file exists
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_hub_xp2pdiag_compose_file.stat.exists
+      - three_x_ui_hub_xp2pdiag_compose_file.stat.isreg
+    fail_msg: "Compose file {{ three_x_ui_hub_project_dir }}/docker-compose.yml was not found on {{ inventory_hostname }}."
+
+- name: Manage 3x-ui compose file before xp2pdiag update
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ three_x_ui_hub_project_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+
+- name: Pull latest xp2pdiag image
+  ansible.builtin.command: "docker compose pull {{ three_x_ui_hub_xp2pdiag_service_name }}"
+  args:
+    chdir: "{{ three_x_ui_hub_project_dir }}"
+  register: three_x_ui_hub_xp2pdiag_pull
+  changed_when: >-
+    'Downloaded newer image' in three_x_ui_hub_xp2pdiag_pull.stdout
+    or 'Downloaded newer image' in three_x_ui_hub_xp2pdiag_pull.stderr
+    or 'Pull complete' in three_x_ui_hub_xp2pdiag_pull.stdout
+    or 'Pull complete' in three_x_ui_hub_xp2pdiag_pull.stderr
+
+- name: Recreate xp2pdiag service from current image
+  ansible.builtin.command: "docker compose up -d --no-deps {{ three_x_ui_hub_xp2pdiag_service_name }}"
+  args:
+    chdir: "{{ three_x_ui_hub_project_dir }}"
+  register: three_x_ui_hub_xp2pdiag_up
+  changed_when: >-
+    'Started' in three_x_ui_hub_xp2pdiag_up.stderr
+    or 'Created' in three_x_ui_hub_xp2pdiag_up.stderr
+    or 'Recreated' in three_x_ui_hub_xp2pdiag_up.stderr
+
+- name: Validate xp2pdiag container is running
+  ansible.builtin.command: >-
+    docker inspect --format {% raw %}'{{ .State.Status }} {{ .State.Restarting }}'{% endraw %}
+    {{ three_x_ui_hub_xp2pdiag_container_name }}
+  register: three_x_ui_hub_xp2pdiag_container_state
+  changed_when: false
+
+- name: Assert xp2pdiag container is running
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_hub_xp2pdiag_container_state.stdout == 'running false'
+    fail_msg: "xp2pdiag container is not running cleanly on {{ inventory_hostname }}."

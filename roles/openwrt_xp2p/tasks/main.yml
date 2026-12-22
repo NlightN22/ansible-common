@@ -1,0 +1,29 @@
+---
+- name: Install XP2P through the shared package workflow
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_package_install
+  vars:
+    xp2p_member_platform: openwrt
+    xp2p_package_install_method: "{{ 'model' if (resolved_xp2p_network | default({})).package is defined else 'bootstrap' }}"
+    xp2p_package_bootstrap_url: "{{ openwrt_xp2p_install_url }}"
+    xp2p_package_force_install: "{{ openwrt_xp2p_force_install }}"
+
+- name: Reconcile XP2P service through the shared baseline
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_apply
+    tasks_from: service
+  vars:
+    xp2p_member_platform: openwrt
+    xp2p_client_nofile_limit: "{{ openwrt_xp2p_client_nofile_limit }}"
+    xp2p_client_procd_service_path: "{{ openwrt_xp2p_procd_service_path }}"
+
+- name: Reconcile XP2P redirects through the shared workflow
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_apply
+    tasks_from: redirects
+  vars:
+    xp2p_member_platform: openwrt
+    xp2p_managed_redirects_enabled: "{{ openwrt_xp2p_managed_redirects_enabled }}"
+    xp2p_client_config_path: "{{ openwrt_xp2p_client_config_path }}"
+    xp2p_client_redirects: "{{ openwrt_xp2p_client_redirects }}"
+    xp2p_redirect_outbound_tag: "{{ openwrt_xp2p_redirect_outbound_tag }}"

@@ -1,0 +1,116 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ three_x_ui_openwrt_hosts | default('openwrt') }}"
+
+- name: Apply 3x-ui star hub state
+  hosts: "{{ three_x_ui_hosts | default('three_x_ui_hubs') }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  pre_tasks:
+    - name: Load 3x-ui star model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/three_x_ui/{{ three_x_ui_star_id | mandatory }}.yml"
+
+    - name: Skip hubs outside selected 3x-ui star model
+      ansible.builtin.meta: end_host
+      when: inventory_hostname != three_x_ui_star.hub_host
+
+  tasks:
+    - name: Require explicit confirmation for 3x-ui star changes
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_apply_enabled | default(false) | bool
+        fail_msg: "Set three_x_ui_apply_enabled=true before applying 3x-ui star changes."
+
+    - name: Apply 3x-ui star hub state
+      ansible.builtin.include_role:
+        name: ansible_common.core.three_x_ui_hub
+        tasks_from: apply
+
+- name: Apply 3x-ui star OpenWrt endpoint and optional routing
+  hosts: "{{ three_x_ui_openwrt_hosts | default((management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt') }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    openwrt_rollback_paths:
+      - /etc/config/network
+      - /etc/config/firewall
+      - /etc/three-x-ui-openwrt-routing/wan-egress-guard.nft
+      - /etc/three-x-ui-openwrt-routing/proxy-transition-guard.nft
+
+  pre_tasks:
+    - name: Load 3x-ui star model for OpenWrt routing
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/three_x_ui/{{ three_x_ui_star_id | mandatory }}.yml"
+
+    - name: Load internet access policy for OpenWrt routing
+      ansible.builtin.include_vars:
+        file: >-
+          {{ internet_access_policy_model_path | default(
+            (infrastructure_project_dir ~ '/.cache/internet-access-cidrs/internet_access_default.yml')
+            if (three_x_ui_star.openwrt_routing.required_access.policy_id | default('default')) == 'default'
+               and (lookup('ansible.builtin.fileglob', infrastructure_project_dir ~ '/.cache/internet-access-cidrs/internet_access_default.yml') | length > 0)
+            else inventory_env_dir ~ '/models/internet_access/' ~ (three_x_ui_star.openwrt_routing.required_access.policy_id | default('default')) ~ '.yml'
+          ) }}
+      when: three_x_ui_star.openwrt_routing.required_access is defined
+
+    - name: Select 3x-ui OpenWrt client model
+      ansible.builtin.set_fact:
+        three_x_ui_openwrt_client_model: >-
+          {{
+            (
+              three_x_ui_star.clients
+              | selectattr('host', 'equalto', inventory_hostname)
+              | list
+            ) | first | default({})
+          }}
+
+    - name: Skip OpenWrt hosts outside selected 3x-ui star client scope
+      ansible.builtin.meta: end_host
+      when: three_x_ui_openwrt_client_model | length == 0
+
+  tasks:
+    - name: Require explicit confirmation for 3x-ui OpenWrt endpoint changes
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_apply_enabled | default(false) | bool
+        fail_msg: "Set three_x_ui_apply_enabled=true before applying 3x-ui OpenWrt endpoint changes."
+
+    - name: Reject the removed 3x-ui failover installation path
+      ansible.builtin.assert:
+        that:
+          - not (three_x_ui_failover_only | default(false) | bool)
+        fail_msg: >-
+          3x-ui no longer installs or runs OpenWrt transport failover.
+          Use playbooks/openwrt/transport_failover.yml with
+          openwrt_transport_failover_apply_confirm=true.
+
+    - name: Configure 3x-ui xp2p endpoint
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_xp2p
+        tasks_from: three_x_ui_endpoint
+      vars:
+        openwrt_xp2p_declared_endpoint_model_files: >-
+          {{
+            query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/three_x_ui/*.yml')
+            + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/xp2p/*.yml')
+          }}
+    - name: Skip 3x-ui OpenWrt routing when disabled for this client
+      ansible.builtin.meta: end_host
+      when:
+        - not (three_x_ui_openwrt_client_model.openwrt_routing.enabled | default(false) | bool)
+
+    - name: Apply 3x-ui OpenWrt routing template and LAN intercept
+      ansible.builtin.include_role:
+        name: ansible_common.core.three_x_ui_openwrt_routing
+        tasks_from: apply
+
+    - name: Reset SSH connection after 3x-ui OpenWrt routing apply
+      ansible.builtin.meta: reset_connection

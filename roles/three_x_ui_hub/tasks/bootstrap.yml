@@ -1,0 +1,205 @@
+---
+- name: Validate bootstrap target
+  ansible.builtin.assert:
+    that:
+      - ansible_facts.os_family | default('') == 'Debian'
+      - three_x_ui_hub_domain | length > 0
+    fail_msg: "3x-ui hub bootstrap supports Debian-family hosts with an explicit domain."
+
+- name: Install required bootstrap packages
+  ansible.builtin.apt:
+    name: "{{ three_x_ui_hub_bootstrap_packages }}"
+    state: present
+    update_cache: true
+  when: three_x_ui_hub_bootstrap_packages | length > 0
+
+- name: Ensure Docker is available
+  ansible.builtin.command: docker version
+  changed_when: false
+
+- name: Ensure compose project directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+  loop:
+    - "{{ three_x_ui_hub_project_dir }}"
+    - "{{ three_x_ui_hub_project_dir }}/db"
+
+- name: Ensure Certbot deploy-hook directory exists
+  ansible.builtin.file:
+    path: "{{ three_x_ui_hub_certbot_hook_path | dirname }}"
+    state: directory
+    owner: root
+    group: root
+    mode: "0755"
+
+- name: Install 3x-ui Certbot deploy hook
+  ansible.builtin.template:
+    src: three-x-ui-hub-cert-deploy.sh.j2
+    dest: "{{ three_x_ui_hub_certbot_hook_path }}"
+    owner: root
+    group: root
+    mode: "0755"
+  register: three_x_ui_hub_certbot_hook
+  notify: Recreate 3x-ui containers after certificate change
+
+- name: Read current 3x-ui web base path
+  ansible.builtin.command: >-
+    python3 -c "import sqlite3;
+    conn = sqlite3.connect('{{ three_x_ui_hub_project_dir }}/db/x-ui.db');
+    row = conn.execute(\"select value from settings where key = 'webBasePath'\").fetchone();
+    print(row[0] if row else '')"
+  register: three_x_ui_hub_current_web_base_path
+  changed_when: false
+  failed_when: false
+
+- name: Check whether managed files would change
+  block:
+    - name: Check Docker daemon config
+      ansible.builtin.copy:
+        dest: /etc/docker/daemon.json
+        content: "{{ three_x_ui_hub_daemon_config | to_nice_json }}\n"
+        owner: root
+        group: root
+        mode: "0644"
+      check_mode: true
+      register: three_x_ui_hub_daemon_check
+
+    - name: Check compose file
+      ansible.builtin.template:
+        src: docker-compose.yml.j2
+        dest: "{{ three_x_ui_hub_project_dir }}/docker-compose.yml"
+        owner: root
+        group: root
+        mode: "0644"
+      check_mode: true
+      register: three_x_ui_hub_compose_check
+
+    - name: Check nftables config
+      ansible.builtin.template:
+        src: nftables.conf.j2
+        dest: /etc/nftables.conf
+        owner: root
+        group: root
+        mode: "0755"
+      check_mode: true
+      register: three_x_ui_hub_nftables_check
+
+- name: Create safety backup before managed changes
+  ansible.builtin.shell: |
+    set -euo pipefail
+    ts=$(date +%Y%m%d-%H%M%S)
+    backup_dir="{{ three_x_ui_hub_backup_root }}/{{ three_x_ui_hub_backup_prefix }}-${ts}"
+    mkdir -p "${backup_dir}"
+    {
+      echo "backup_dir=${backup_dir}"
+      echo "created_at=$(date --iso-8601=seconds)"
+      echo "host=$(hostname -f 2>/dev/null || hostname)"
+    } > "${backup_dir}/manifest.txt"
+    cp -a "{{ three_x_ui_hub_project_dir }}" "${backup_dir}/3x-ui-docker" 2>/dev/null || true
+    cp -a /etc/docker/daemon.json "${backup_dir}/docker-daemon.json" 2>/dev/null || true
+    cp -a /etc/letsencrypt "${backup_dir}/letsencrypt" 2>/dev/null || true
+    iptables-save > "${backup_dir}/iptables-save.txt" 2>/dev/null || true
+    nft list ruleset > "${backup_dir}/nft-ruleset.txt" 2>/dev/null || true
+    docker ps -a --format 'table {{ "{{" }}.Names{{ "}}" }}\t{{ "{{" }}.Image{{ "}}" }}\t{{ "{{" }}.Status{{ "}}" }}\t{{ "{{" }}.Ports{{ "}}" }}' > "${backup_dir}/docker-ps-a.txt" 2>/dev/null || true
+    docker inspect 3x-ui > "${backup_dir}/docker-inspect-3x-ui.json" 2>/dev/null || true
+    docker inspect xp2pdiag > "${backup_dir}/docker-inspect-xp2pdiag.json" 2>/dev/null || true
+    certbot certificates > "${backup_dir}/certbot-certificates.txt" 2>&1 || true
+    ss -lntup > "${backup_dir}/listening-ports.txt" 2>/dev/null || true
+    find /etc/letsencrypt -maxdepth 3 \( -type l -o -type f \) -print 2>/dev/null | sort > "${backup_dir}/letsencrypt-files.txt" || true
+    find "{{ three_x_ui_hub_project_dir }}" -maxdepth 3 -type f -printf '%p %s bytes\n' 2>/dev/null | sort > "${backup_dir}/project-files.txt" || true
+    [ -d "{{ three_x_ui_hub_project_dir }}/db" ] && tar -C "{{ three_x_ui_hub_project_dir }}" -czf "${backup_dir}/3x-ui-db.tar.gz" db
+    [ -d "{{ three_x_ui_hub_project_dir }}/cert" ] && tar -C "{{ three_x_ui_hub_project_dir }}" -czf "${backup_dir}/3x-ui-cert-dir.tar.gz" cert || true
+    echo "${backup_dir}"
+  args:
+    executable: /bin/bash
+  register: three_x_ui_hub_backup
+  changed_when: true
+  when: >
+    three_x_ui_hub_daemon_check.changed
+    or three_x_ui_hub_compose_check.changed
+    or three_x_ui_hub_nftables_check.changed
+    or three_x_ui_hub_certbot_hook.changed
+    or (
+      three_x_ui_hub_current_web_base_path.rc == 0
+      and three_x_ui_hub_current_web_base_path.stdout != three_x_ui_hub_web_base_path
+    )
+
+- name: Ensure project domain file exists
+  ansible.builtin.copy:
+    dest: "{{ three_x_ui_hub_project_dir }}/.env"
+    content: "DOMAIN={{ three_x_ui_hub_domain }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reconcile 3x-ui compose project
+
+- name: Manage Docker daemon config
+  ansible.builtin.copy:
+    dest: /etc/docker/daemon.json
+    content: "{{ three_x_ui_hub_daemon_config | to_nice_json }}\n"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Restart Docker
+
+- name: Manage compose file
+  ansible.builtin.template:
+    src: docker-compose.yml.j2
+    dest: "{{ three_x_ui_hub_project_dir }}/docker-compose.yml"
+    owner: root
+    group: root
+    mode: "0644"
+  notify: Reconcile 3x-ui compose project
+
+- name: Manage nftables config
+  ansible.builtin.template:
+    src: nftables.conf.j2
+    dest: /etc/nftables.conf
+    owner: root
+    group: root
+    mode: "0755"
+  notify: Apply nftables
+
+- name: Manage 3x-ui web base path
+  ansible.builtin.command: >-
+    python3 -c "import sqlite3;
+    conn = sqlite3.connect('{{ three_x_ui_hub_project_dir }}/db/x-ui.db');
+    conn.execute(\"update settings set value = ? where key = 'webBasePath'\", ('{{ three_x_ui_hub_web_base_path }}',));
+    conn.commit()"
+  when:
+    - three_x_ui_hub_current_web_base_path.rc == 0
+    - three_x_ui_hub_current_web_base_path.stdout != three_x_ui_hub_web_base_path
+  notify: Restart 3x-ui container
+
+- name: Enable nftables service
+  ansible.builtin.service:
+    name: nftables
+    enabled: true
+
+- name: Apply pending service changes before validation
+  ansible.builtin.meta: flush_handlers
+
+- name: Ensure compose project is running
+  ansible.builtin.command: docker compose up -d
+  args:
+    chdir: "{{ three_x_ui_hub_project_dir }}"
+  register: three_x_ui_hub_compose_up
+  changed_when: "'Started' in three_x_ui_hub_compose_up.stderr or 'Created' in three_x_ui_hub_compose_up.stderr or 'Recreated' in three_x_ui_hub_compose_up.stderr"
+
+- name: Validate 3x-ui and xp2pdiag containers
+  ansible.builtin.command: docker inspect --format {% raw %}'{{ .State.Status }} {{ .State.Restarting }}'{% endraw %} {{ item }}
+  register: three_x_ui_hub_container_state
+  changed_when: false
+  loop:
+    - 3x-ui
+    - xp2pdiag
+
+- name: Assert managed containers are running
+  ansible.builtin.assert:
+    that:
+      - three_x_ui_hub_container_state.results | map(attribute='stdout') | select('match', '^running false$') | list | length == 2
+    fail_msg: "3x-ui or xp2pdiag is not running cleanly."

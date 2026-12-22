@@ -1,0 +1,3 @@
+---
+- name: Bootstrap the panel host when explicitly selected
+  ansible.builtin.include_tasks: bootstrap.yml

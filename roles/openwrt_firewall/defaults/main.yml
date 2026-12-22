@@ -1,0 +1,16 @@
+---
+openwrt_firewall_trusted_source_ips: []
+
+openwrt_firewall_trusted_rules:
+  - section: allow_ssh_from_trusted
+    name: allow-ssh-from-trusted
+    dest_port: 22
+  - section: allow_https_from_trusted
+    name: allow-https-from-trusted
+    dest_port: 443
+
+openwrt_firewall_trusted_legacy_names:
+  "22":
+    - ssh
+  "443":
+    - https

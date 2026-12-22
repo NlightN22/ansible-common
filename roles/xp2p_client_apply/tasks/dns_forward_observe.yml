@@ -1,0 +1,20 @@
+---
+- name: Observe native XP2P DNS forwarding without mutation
+  ansible.builtin.raw: |
+    set -eu
+    listing="$(xp2p client dns-forward list --json)"
+    state='{}'
+    if [ -f {{ xp2p_client_dns_forward_state_path | default('/etc/xp2p/dns-forward-state.json') | quote }} ]; then
+      state="$(cat {{ xp2p_client_dns_forward_state_path | default('/etc/xp2p/dns-forward-state.json') | quote }})"
+    fi
+    servers="$(uci -q get 'dhcp.@dnsmasq[0].server' || true)"
+    jq -n --argjson listing "$listing" --argjson state "$state" --arg servers "$servers" \
+      '{listing:$listing,state:$state,servers:$servers}'
+  register: xp2p_client_dns_forward_observed
+  changed_when: false
+
+- name: Plan only model-owned XP2P DNS forward changes
+  ansible.builtin.set_fact:
+    xp2p_client_dns_forward_plan: >-
+      {{ xp2p_client_dns_forwards
+         | ansible_common.core.xp2p_dns_forward_plan(xp2p_client_dns_forward_observed.stdout | from_json) }}

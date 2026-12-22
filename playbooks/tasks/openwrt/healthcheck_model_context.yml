@@ -1,0 +1,65 @@
+---
+- name: Initialize transport catalog for WireGuard artifact ownership
+  ansible.builtin.set_fact:
+    openwrt_health_transport_catalog: []
+
+- name: Load transport catalog for WireGuard artifact ownership
+  ansible.builtin.include_vars:
+    file: "{{ item }}"
+    name: openwrt_health_transport_document
+  loop: "{{ openwrt_health_transport_model_files }}"
+  register: openwrt_health_transport_loads
+
+- name: Normalize transport catalog for WireGuard artifact ownership
+  ansible.builtin.set_fact:
+    openwrt_health_transport_catalog: >-
+      {{ openwrt_health_transport_catalog
+         + [item.ansible_facts.openwrt_health_transport_document.transport] }}
+  loop: "{{ openwrt_health_transport_loads.results }}"
+
+- name: Initialize expected WireGuard endpoint failover artifacts
+  ansible.builtin.set_fact:
+    openwrt_health_expected_wireguard_failover_artifacts: []
+    openwrt_health_expected_wireguard_route_sections: []
+
+- name: Load WireGuard models for artifact ownership
+  ansible.builtin.include_vars:
+    file: "{{ item }}"
+    name: openwrt_health_wireguard_document
+  loop: "{{ openwrt_health_wireguard_model_files }}"
+  register: openwrt_health_wireguard_loads
+
+- name: Derive model-owned WireGuard endpoint failover artifacts
+  ansible.builtin.set_fact:
+    openwrt_health_expected_wireguard_failover_artifacts: >-
+      {{ openwrt_health_expected_wireguard_failover_artifacts
+         + [
+             {
+               'site_id': openwrt_health_wireguard_site.id,
+               'instance': 'wg-' ~ openwrt_health_wireguard_site.id ~ '-endpoint-failover',
+               'route_section': openwrt_health_wireguard_site.preferred_transport.route.section
+             }
+           ] }}
+  loop: "{{ openwrt_health_wireguard_loads.results }}"
+  vars:
+    openwrt_health_wireguard_site: "{{ item.ansible_facts.openwrt_health_wireguard_document.wireguard_site }}"
+    openwrt_health_wireguard_transport: >-
+      {{ openwrt_health_transport_catalog
+         | selectattr('id', 'equalto', openwrt_health_wireguard_site.preferred_transport.transport_id)
+         | list | first | default({}) }}
+  when:
+    - openwrt_health_wireguard_site.spokes | default([]) | selectattr('host', 'equalto', inventory_hostname) | list | length > 0
+    - openwrt_health_wireguard_transport.type | default('public') in ['xp2p', 'xp2p_xray']
+    - openwrt_health_wireguard_transport.failover.enabled | default(false) | bool
+
+- name: Derive model-owned WireGuard UCI route sections
+  ansible.builtin.set_fact:
+    openwrt_health_expected_wireguard_route_sections: >-
+      {{ openwrt_health_expected_wireguard_route_sections
+         + [openwrt_health_wireguard_site.preferred_transport.route.section] }}
+  loop: "{{ openwrt_health_wireguard_loads.results }}"
+  vars:
+    openwrt_health_wireguard_site: "{{ item.ansible_facts.openwrt_health_wireguard_document.wireguard_site }}"
+  when:
+    - openwrt_health_wireguard_site.spokes | default([]) | selectattr('host', 'equalto', inventory_hostname) | list | length > 0
+    - openwrt_health_wireguard_site.preferred_transport.route.section is defined

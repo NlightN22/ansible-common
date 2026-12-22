@@ -1,0 +1,53 @@
+---
+- name: Build declared XP2P endpoint intents
+  ansible.builtin.include_tasks: three_x_ui_declared_endpoints.yml
+
+- name: Select the declared panel endpoint
+  ansible.builtin.set_fact:
+    openwrt_xp2p_selected_endpoint: >-
+      {{ openwrt_xp2p_declared_endpoint_intents
+         | selectattr('source', 'equalto', 'three_x_ui:' ~ three_x_ui_star.id) | first }}
+  no_log: true
+
+- name: Resolve the panel credential through the shared adapter
+  ansible.builtin.include_role:
+    name: ansible_common.core.three_x_ui_hub
+    tasks_from: client_endpoint
+  vars:
+    three_x_ui_client_endpoint_star: "{{ three_x_ui_star }}"
+    three_x_ui_client_endpoint_intent: "{{ openwrt_xp2p_selected_endpoint }}"
+    three_x_ui_client_endpoint_node_id: "{{ inventory_hostname }}"
+    three_x_ui_client_endpoint_panel_url: "{{ three_x_ui_star.panel.url }}"
+    three_x_ui_client_endpoint_username: "{{ three_x_ui_hub_panel_username | mandatory }}"
+    three_x_ui_client_endpoint_password: "{{ three_x_ui_hub_panel_password | mandatory }}"
+    three_x_ui_client_endpoint_validate_certs: "{{ three_x_ui_hub_panel_validate_certs | default(false) }}"
+    three_x_ui_client_endpoint_replace: "{{ openwrt_xp2p_three_x_ui_replace_endpoint | default(false) }}"
+
+- name: Validate sibling XP2P endpoints through the shared healthcheck
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_endpoints
+  vars:
+    xp2p_client_endpoints_operation: healthcheck
+    xp2p_client_endpoints: >-
+      {{ openwrt_xp2p_declared_endpoint_intents
+         | rejectattr('tag', 'equalto', openwrt_xp2p_selected_endpoint.tag) | list }}
+
+- name: Apply the resolved endpoint through the shared workflow
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_endpoints
+  vars:
+    xp2p_client_endpoints_operation: apply
+    xp2p_client_endpoints: "{{ [three_x_ui_resolved_client_endpoint] }}"
+    xp2p_client_endpoints_settle_seconds: "{{ openwrt_xp2p_three_x_ui_settle_seconds | default(20) }}"
+
+- name: Reconcile the shared XP2P service baseline
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_apply
+    tasks_from: service
+  vars:
+    xp2p_member_platform: openwrt
+    xp2p_client_nofile_limit: "{{ openwrt_xp2p_client_nofile_limit }}"
+    xp2p_client_procd_service_path: "{{ openwrt_xp2p_procd_service_path }}"
+
+- name: Check all declared endpoints after apply
+  ansible.builtin.include_tasks: three_x_ui_endpoint_healthcheck.yml

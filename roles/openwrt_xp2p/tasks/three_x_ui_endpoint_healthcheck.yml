@@ -1,0 +1,10 @@
+---
+- name: Build declared OpenWrt xp2p endpoint tag set
+  ansible.builtin.include_tasks: three_x_ui_declared_endpoints.yml
+
+- name: Run common declared XP2P client endpoint healthcheck
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_endpoints
+  vars:
+    xp2p_client_endpoints_operation: healthcheck
+    xp2p_client_endpoints: "{{ openwrt_xp2p_declared_endpoint_intents }}"

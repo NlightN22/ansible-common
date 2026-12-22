@@ -1,0 +1,99 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+
+- name: Collect read-only OpenWrt package and service inventory
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Read installed packages, enabled services, and PBR state
+      ansible.builtin.raw: |
+        set +e
+        echo '### host'
+        cat /proc/sys/kernel/hostname
+        echo '### installed_package_count'
+        opkg list-installed | wc -l | awk '{ print "INSTALLED_PACKAGE_COUNT=" $1 }'
+        echo '### installed_packages'
+        opkg list-installed
+        echo '### enabled_init_services'
+        for path in /etc/rc.d/S*; do
+          [ -L "$path" ] && basename "$path"
+        done | sort
+        echo '### init_service_count'
+        for path in /etc/rc.d/S*; do
+          [ -L "$path" ] && basename "$path"
+        done | wc -l | awk '{ print "ENABLED_INIT_SERVICE_COUNT=" $1 }'
+        echo '### config_files'
+        find /etc/config -maxdepth 1 -type f -print 2>/dev/null | sort
+        echo '### pbr_package'
+        opkg list-installed pbr 2>&1
+        echo '### pbr_config_enabled'
+        pbr_enabled="$(uci -q get pbr.config.enabled 2>/dev/null || true)"
+        echo "PBR_CONFIG_ENABLED=${pbr_enabled:-unset}"
+        echo '### pbr_init_enabled'
+        if [ -x /etc/init.d/pbr ]; then
+          /etc/init.d/pbr enabled >/dev/null 2>&1
+          echo "PBR_INIT_ENABLED_RC=$?"
+        else
+          echo PBR_INIT_MISSING
+        fi
+        echo '### pbr_init_running'
+        if [ -x /etc/init.d/pbr ]; then
+          /etc/init.d/pbr running >/dev/null 2>&1
+          echo "PBR_INIT_RUNNING_RC=$?"
+        else
+          echo PBR_INIT_MISSING
+        fi
+        echo '### pbr_status'
+        if command -v pbr >/dev/null 2>&1; then
+          pbr status 2>&1
+        else
+          echo PBR_COMMAND_MISSING
+        fi
+        echo '### kernel_modules'
+        lsmod 2>/dev/null
+      register: openwrt_package_audit_snapshot
+      changed_when: false
+
+    - name: Ensure local package audit log directory exists
+      ansible.builtin.file:
+        path: "{{ infrastructure_project_dir }}/logs/openwrt-drift-audit"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Set local package audit evidence path
+      ansible.builtin.set_fact:
+        openwrt_package_audit_evidence_file: "{{ infrastructure_project_dir }}/logs/openwrt-drift-audit/packages-{{ inventory_hostname }}-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.txt"
+
+    - name: Save raw package inventory evidence on the control node
+      ansible.builtin.copy:
+        content: "{{ openwrt_package_audit_snapshot.stdout }}"
+        dest: "{{ openwrt_package_audit_evidence_file }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Report package and PBR audit summary
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}"
+          installed_packages: "{{ openwrt_package_audit_snapshot.stdout_lines | select('match', '^INSTALLED_PACKAGE_COUNT=') | first | default('unknown') }}"
+          enabled_init_services: "{{ openwrt_package_audit_snapshot.stdout_lines | select('match', '^ENABLED_INIT_SERVICE_COUNT=') | first | default('unknown') }}"
+          pbr_package: "{{ openwrt_package_audit_snapshot.stdout_lines | select('match', '^pbr - ') | first | default('absent') }}"
+          pbr_config_enabled: "{{ openwrt_package_audit_snapshot.stdout_lines | select('match', '^PBR_CONFIG_ENABLED=') | first | default('missing') }}"
+          pbr_init_enabled_rc: "{{ openwrt_package_audit_snapshot.stdout_lines | select('match', '^PBR_INIT_ENABLED_RC=') | first | default('missing') }}"
+          pbr_init_running_rc: "{{ openwrt_package_audit_snapshot.stdout_lines | select('match', '^PBR_INIT_RUNNING_RC=') | first | default('missing') }}"
+          evidence_file: "{{ openwrt_package_audit_evidence_file }}"
+
+    - name: Enforce OpenWrt forbidden package policy
+      ansible.builtin.assert:
+        that:
+          - "(openwrt_package_audit_snapshot.stdout_lines | select('match', '^' ~ item ~ ' - ') | list | length) == 0"
+        fail_msg: "Forbidden OpenWrt package '{{ item }}' is installed on {{ inventory_hostname }}."
+        success_msg: "Forbidden OpenWrt package '{{ item }}' is absent on {{ inventory_hostname }}."
+      loop: "{{ openwrt_forbidden_packages | default([]) }}"

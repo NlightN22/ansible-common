@@ -1,0 +1,137 @@
+---
+- name: Validate secure storage mountpoint
+  ansible.builtin.command: "mountpoint -q {{ openwrt_config_backup_secure_mountpoint }}"
+  delegate_to: localhost
+  become: false
+  changed_when: false
+  when: openwrt_config_backup_require_secure_mount | bool
+
+- name: Ensure local OpenWrt backup directories exist
+  ansible.builtin.file:
+    path: "{{ item }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+  loop:
+    - "{{ openwrt_config_backup_incoming_dir }}"
+    - "{{ openwrt_config_backup_archive_dir }}"
+    - "{{ openwrt_config_backup_log_dir }}"
+
+- name: Set OpenWrt backup paths
+  ansible.builtin.set_fact:
+    openwrt_config_backup_filename: >-
+      {{ openwrt_config_backup_file_prefix }}-{{ inventory_hostname }}-{{ openwrt_config_backup_run_id }}.tar.gz
+    openwrt_config_backup_remote_path: >-
+      {{ openwrt_config_backup_remote_dir }}/{{ openwrt_config_backup_file_prefix }}-{{ inventory_hostname }}-{{ openwrt_config_backup_run_id }}.tar.gz
+    openwrt_config_backup_incoming_path: >-
+      {{ openwrt_config_backup_incoming_dir }}/{{ openwrt_config_backup_file_prefix }}-{{ inventory_hostname }}-{{ openwrt_config_backup_run_id }}.tar.gz
+    openwrt_config_backup_archive_path: >-
+      {{ openwrt_config_backup_archive_dir }}/{{ inventory_hostname }}/{{ openwrt_config_backup_file_prefix }}-{{ inventory_hostname }}-{{ openwrt_config_backup_run_id }}.tar.gz
+    openwrt_config_backup_manifest_path: >-
+      {{ openwrt_config_backup_log_dir }}/{{ openwrt_config_backup_file_prefix }}-{{ inventory_hostname }}-{{ openwrt_config_backup_run_id }}.txt
+
+- name: Ensure host archive directory exists
+  ansible.builtin.file:
+    path: "{{ openwrt_config_backup_archive_path | dirname }}"
+    state: directory
+    mode: "0700"
+  delegate_to: localhost
+  become: false
+
+- name: Ensure custom paths are included in OpenWrt sysupgrade backup
+  ansible.builtin.raw: |
+    changed=0
+    touch /etc/sysupgrade.conf
+    {% for backup_path in openwrt_config_backup_sysupgrade_paths %}
+    if ! grep -Fxq {{ backup_path | quote }} /etc/sysupgrade.conf; then
+      printf '%s\n' {{ backup_path | quote }} >> /etc/sysupgrade.conf
+      changed=1
+      echo "added {{ backup_path }}"
+    fi
+    {% endfor %}
+    exit 0
+  register: openwrt_config_backup_sysupgrade_conf
+  changed_when: "'added ' in openwrt_config_backup_sysupgrade_conf.stdout"
+
+- name: Create, fetch, and archive OpenWrt sysupgrade backup
+  block:
+    - name: Create OpenWrt sysupgrade backup archive
+      ansible.builtin.raw: >-
+        umask 077 &&
+        rm -f {{ openwrt_config_backup_remote_path | quote }} &&
+        sysupgrade -b {{ openwrt_config_backup_remote_path | quote }} &&
+        test -s {{ openwrt_config_backup_remote_path | quote }}
+      changed_when: true
+
+    - name: Fetch OpenWrt sysupgrade backup archive over scp
+      ansible.builtin.command:
+        argv: >-
+          {{
+            ['scp']
+            + (['-O'] if openwrt_config_backup_scp_legacy_protocol | bool else [])
+            + ['-q',
+               '-o', 'StrictHostKeyChecking=no',
+               '-o', 'UserKnownHostsFile=/dev/null',
+               '-i', ansible_ssh_private_key_file,
+               '-P', ansible_port | default(22) | string,
+               (ansible_user | default('root')) ~ '@' ~ (ansible_host | default(inventory_hostname)) ~ ':' ~ openwrt_config_backup_remote_path,
+               openwrt_config_backup_incoming_path]
+          }}
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Move fetched archive into host archive directory
+      ansible.builtin.command:
+        cmd: >-
+          mv {{ openwrt_config_backup_incoming_path | quote }}
+          {{ openwrt_config_backup_archive_path | quote }}
+      delegate_to: localhost
+      become: false
+      changed_when: true
+
+    - name: Write OpenWrt backup manifest
+      ansible.builtin.copy:
+        dest: "{{ openwrt_config_backup_manifest_path }}"
+        mode: "0600"
+        content: |
+          run_id={{ openwrt_config_backup_run_id }}
+          host={{ inventory_hostname }}
+          ansible_host={{ ansible_host | default(inventory_hostname) }}
+          archive={{ openwrt_config_backup_archive_path }}
+          remote_archive={{ openwrt_config_backup_remote_path }}
+          created_at={{ lookup('pipe', 'date --iso-8601=seconds') }}
+      delegate_to: localhost
+      become: false
+  always:
+    - name: Remove temporary backup archive from OpenWrt
+      ansible.builtin.raw: "rm -f {{ openwrt_config_backup_remote_path | quote }}"
+      changed_when: false
+      failed_when: false
+
+- name: Rotate OpenWrt backup archives by age
+  ansible.builtin.command:
+    cmd: >-
+      find {{ (openwrt_config_backup_archive_path | dirname) | quote }}
+      -type f -name '*.tar.gz' -mtime +{{ openwrt_config_backup_retention_days | int }} -delete
+  delegate_to: localhost
+  become: false
+  changed_when: false
+
+- name: Rotate OpenWrt backup archives by count
+  ansible.builtin.shell: |
+    set -eu
+    find {{ (openwrt_config_backup_archive_path | dirname) | quote }} -maxdepth 1 -type f -name '*.tar.gz' -printf '%T@ %p\n' \
+      | sort -rn \
+      | tail -n +$(({{ openwrt_config_backup_keep_per_host | int }} + 1)) \
+      | cut -d ' ' -f 2- \
+      | while IFS= read -r old_archive; do
+          [ -n "${old_archive}" ] || continue
+          rm -f -- "${old_archive}"
+        done
+  args:
+    executable: /bin/sh
+  delegate_to: localhost
+  become: false
+  changed_when: false

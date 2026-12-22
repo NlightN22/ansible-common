@@ -1,0 +1,10 @@
+---
+nginx_xp2p_probe_enabled: false
+nginx_xp2p_probe_server_config_path: ""
+nginx_xp2p_probe_insertbefore: '^\s*location\s+'
+nginx_xp2p_probe_rate_limit_zone: xp2p_probe
+nginx_xp2p_probe_rate_limit_zone_size: 1m
+nginx_xp2p_probe_rate_limit: 1r/s
+nginx_xp2p_probe_rate_burst: 5
+nginx_xp2p_probe_path: /infra/xp2p/ip
+nginx_xp2p_probe_allowed_source_ips: []

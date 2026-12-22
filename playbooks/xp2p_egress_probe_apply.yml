@@ -1,0 +1,7 @@
+---
+- name: Configure the protected XP2P egress probe
+  hosts: "{{ target_group | mandatory }}"
+  become: true
+
+  roles:
+    - role: ansible_common.core.nginx_xp2p_probe

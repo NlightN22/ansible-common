@@ -1,0 +1,97 @@
+---
+- name: Apply policy interception inside a persistent two-stage rollback window
+  vars:
+    openwrt_rollback_persistent_dir: "{{ xp2p_policy_rollback_root }}"
+    openwrt_rollback_runtime_dir: "{{ xp2p_policy_rollback_root }}/runtime"
+    openwrt_rollback_backup_dir: "{{ xp2p_policy_rollback_root }}/backups"
+    openwrt_rollback_script: "{{ xp2p_policy_rollback_root }}/runtime/run-rollback.sh"
+    openwrt_rollback_marker_path: "{{ xp2p_policy_rollback_root }}/runtime/armed"
+    openwrt_rollback_pid_path: "{{ xp2p_policy_rollback_root }}/runtime/guard.pid"
+    openwrt_rollback_log_path: "{{ xp2p_policy_rollback_root }}/guard.log"
+    openwrt_rollback_soft_delay_seconds: "{{ xp2p_openwrt_policy_rollback_soft_delay_seconds }}"
+    openwrt_rollback_hard_delay_seconds: 300
+    openwrt_rollback_paths:
+      - /etc/config/network
+      - /etc/config/firewall
+      - /etc/config/dhcp
+      - /etc/xp2p/dns-forward-state.json
+      - /etc/xp2p/xp2p-client.toml
+      - "{{ xp2p_openwrt_policy_routing_file }}"
+      - "{{ xp2p_openwrt_policy_outbounds_file }}"
+      - "{{ xp2p_policy_config_path }}"
+      - "{{ xp2p_policy_service_path }}"
+  block:
+    - name: Prepare persistent recovery state
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+
+    - name: Arm persistent soft rollback and hard reboot fallback
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+        tasks_from: arm
+
+    - name: Pause the policy controller during scoped model publication
+      ansible.builtin.raw: |
+        if [ -x {{ xp2p_policy_service_path | quote }} ]; then
+          {{ xp2p_policy_service_path | quote }} stop
+        fi
+      changed_when: false
+
+    - name: Synchronize assets under recovery protection
+      ansible.builtin.include_tasks: assets.yml
+
+    - name: Publish and verify policy fragments
+      ansible.builtin.include_tasks: apply.yml
+
+    - name: Verify Xray accepted complete source and network match rules
+      ansible.builtin.include_tasks: healthcheck.yml
+
+    - name: Install the independent policy runtime
+      ansible.builtin.include_tasks: runtime_install.yml
+
+    - name: Adopt or install only the modeled UCI interception sections
+      ansible.builtin.raw: "/usr/libexec/openwrt-intercept-control apply {{ xp2p_policy_config_path | quote }}"
+      register: xp2p_policy_intercept_apply
+      changed_when: (xp2p_policy_intercept_apply.stdout | from_json).changed | bool
+
+    - name: Reconcile modeled DNS forwards inside recovery protection
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_client_apply
+        tasks_from: dns_forward
+      vars:
+        xp2p_client_dns_forwards: "{{ xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.dns_forwards }}"
+        xp2p_client_dns_forward_operation: apply
+      when: xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.dns_forwards | default([]) | length > 0
+
+    - name: Establish a healthy TUN or a confirmed direct-WAN emergency state
+      ansible.builtin.raw: |
+        set -eu
+        config={{ xp2p_policy_config_path | quote }}
+        attempts=0
+        while :; do
+          POLICY_APPLY_CHECK=1 {{ xp2p_openwrt_policy_runtime_dir }}/run once "$config"
+          state="/var/lib/xp2p-policy/$(jq -r '.id' "$config")/state.json"
+          if jq -e '.intercept.healthy or (.intercept.enabled | not)' "$state" >/dev/null; then break; fi
+          attempts=$((attempts + 1))
+          [ "$attempts" -le "$(jq -r '.dead_after_failures' "$config")" ]
+        done
+      changed_when: false
+
+    - name: Verify UCI and live forwarding state before disarming recovery
+      ansible.builtin.raw: "/usr/libexec/openwrt-intercept-control healthcheck {{ xp2p_policy_config_path | quote }}"
+      changed_when: false
+
+    - name: Disarm persistent recovery after successful policy and intercept checks
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+        tasks_from: cancel
+
+    - name: Enable and start the independently scoped policy controller
+      ansible.builtin.raw: |
+        {{ xp2p_policy_service_path | quote }} enable
+        {{ xp2p_policy_service_path | quote }} start
+      changed_when: true
+  rescue:
+    - name: Preserve the armed recovery guard after failed interception changes
+      ansible.builtin.fail:
+        msg: "Policy interception failed; external backup is retained and persistent rollback remains armed."

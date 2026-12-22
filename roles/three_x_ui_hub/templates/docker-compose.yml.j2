@@ -1,0 +1,32 @@
+# https://github.com/NlightN22/3x-ui-docker.git
+services:
+  3x-ui:
+    image: {{ three_x_ui_hub_image }}
+    container_name: 3x-ui
+    volumes:
+      - {{ three_x_ui_hub_project_dir }}/db/:/etc/x-ui/
+{% if three_x_ui_hub_re_filter_dat_enabled | bool %}
+      - {{ three_x_ui_hub_re_filter_dat_path }}:/app/bin/re-filter.dat
+{% endif %}
+      - /etc/letsencrypt/live/${DOMAIN}/fullchain.pem:/root/cert/server.crt
+      - /etc/letsencrypt/live/${DOMAIN}/privkey.pem:/root/cert/server.key
+    environment:
+      XRAY_VMESS_AEAD_FORCED: "false"
+      XUI_ENABLE_FAIL2BAN: "true"
+    tty: true
+    network_mode: host
+    restart: unless-stopped
+
+  xp2pdiag:
+    image: {{ three_x_ui_hub_xp2pdiag_image }}
+    container_name: xp2pdiag
+    depends_on:
+      - 3x-ui
+    volumes:
+      - /etc/letsencrypt/live/${DOMAIN}/fullchain.pem:/etc/xp2p/tls/server.crt:ro
+      - /etc/letsencrypt/live/${DOMAIN}/privkey.pem:/etc/xp2p/tls/server.key:ro
+    environment:
+      XP2P_SERVER_CERTIFICATE: /etc/xp2p/tls/server.crt
+      XP2P_SERVER_KEY: /etc/xp2p/tls/server.key
+    network_mode: host
+    restart: unless-stopped

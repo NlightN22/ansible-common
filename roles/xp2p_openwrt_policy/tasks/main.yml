@@ -11,9 +11,29 @@
 - name: Observe XP2P OpenWrt policy state
   ansible.builtin.include_tasks: observe.yml
 
-- name: Apply XP2P OpenWrt policy fragments
+- name: Validate recovery and audit the proposed intercept before host mutations
+  ansible.builtin.include_tasks: runtime_prepare.yml
+  when:
+    - xp2p_openwrt_policy_operation == 'apply'
+    - xp2p_openwrt_policy_runtime_plan.enabled
+
+- name: Prepare verified assets before the bounded rollback window
+  ansible.builtin.include_tasks: assets.yml
+  when:
+    - xp2p_openwrt_policy_operation == 'apply'
+    - not xp2p_openwrt_policy_runtime_plan.enabled
+
+- name: Apply policy fragments without a LAN-intercept migration
   ansible.builtin.include_tasks: apply.yml
-  when: xp2p_openwrt_policy_operation == 'apply'
+  when:
+    - xp2p_openwrt_policy_operation == 'apply'
+    - not xp2p_openwrt_policy_runtime_plan.enabled
+
+- name: Apply modeled LAN interception with recovery protection
+  ansible.builtin.include_tasks: guarded_apply.yml
+  when:
+    - xp2p_openwrt_policy_operation == 'apply'
+    - xp2p_openwrt_policy_runtime_plan.enabled
 
 - name: Verify XP2P OpenWrt policy state
   ansible.builtin.include_tasks: healthcheck.yml
@@ -26,6 +46,7 @@
       routing_runtime_changed: "{{ xp2p_openwrt_policy_routing_plan.runtime_changed }}"
       outbounds_file_changed: "{{ xp2p_openwrt_policy_outbounds_changed }}"
       policy_candidates: "{{ xp2p_openwrt_policy_plan.policy_candidates }}"
+      tun_sniffing: "{{ xp2p_openwrt_policy_observed_sniffing.stdout | from_json }}"
   when: xp2p_openwrt_policy_operation == 'audit'
 
 - name: Fail an XP2P OpenWrt policy audit on drift when requested
@@ -37,3 +58,32 @@
   when:
     - xp2p_openwrt_policy_operation == 'audit'
     - xp2p_openwrt_policy_fail_on_drift | bool
+
+- name: Check managed multi-policy interception and runtime
+  ansible.builtin.include_tasks: runtime_healthcheck.yml
+  when:
+    - xp2p_openwrt_policy_operation in ['apply', 'healthcheck']
+    - xp2p_openwrt_policy_runtime_plan.enabled
+
+- name: Reconcile native DNS forwards for a policy without LAN interception
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_apply
+    tasks_from: dns_forward
+  vars:
+    xp2p_client_dns_forwards: "{{ xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.dns_forwards }}"
+    xp2p_client_dns_forward_operation: apply
+  when:
+    - xp2p_openwrt_policy_operation == 'apply'
+    - not xp2p_openwrt_policy_runtime_plan.enabled
+    - xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.dns_forwards | default([]) | length > 0
+
+- name: Check model-owned native DNS forwards
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_apply
+    tasks_from: dns_forward
+  vars:
+    xp2p_client_dns_forwards: "{{ xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.dns_forwards }}"
+    xp2p_client_dns_forward_operation: healthcheck
+  when:
+    - xp2p_openwrt_policy_operation in ['apply', 'healthcheck']
+    - xp2p_openwrt_policy_document.openwrt_router.dataplane.xp2p.dns_forwards | default([]) | length > 0

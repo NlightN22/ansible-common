@@ -1,0 +1,9 @@
+---
+openwrt_xp2p_install_url: https://nlightn22.github.io/xray-p2p/install-xp2p.sh
+openwrt_xp2p_force_install: false
+openwrt_xp2p_client_config_path: /etc/xp2p/xp2p-client.toml
+openwrt_xp2p_client_nofile_limit: 0
+openwrt_xp2p_procd_service_path: /usr/lib/xp2p/procd-service.sh
+openwrt_xp2p_managed_redirects_enabled: false
+openwrt_xp2p_redirect_outbound_tag: ""
+openwrt_xp2p_client_redirects: []

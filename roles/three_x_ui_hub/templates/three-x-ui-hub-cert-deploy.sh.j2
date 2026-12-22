@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+expected_lineage={{ three_x_ui_hub_certbot_live_dir | quote }}
+renewed_lineage="${RENEWED_LINEAGE:-}"
+
+if [[ "${renewed_lineage}" != "${expected_lineage}" ]]; then
+  exit 0
+fi
+
+cd {{ three_x_ui_hub_project_dir | quote }}
+exec /usr/bin/docker compose up -d --force-recreate 3x-ui xp2pdiag

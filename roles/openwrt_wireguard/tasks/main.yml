@@ -1,0 +1,193 @@
+---
+- name: Update OpenWrt package index before WireGuard install
+  ansible.builtin.raw: opkg update
+  changed_when: false
+  when: openwrt_wireguard_update_package_index | bool
+
+- name: Install OpenWrt WireGuard packages
+  ansible.builtin.raw: |
+    missing=""
+    for package in {{ openwrt_wireguard_packages | join(' ') }}; do
+      if ! opkg list-installed "$package" | grep -q "^$package - "; then
+        missing="$missing $package"
+      fi
+    done
+    if [ -n "$missing" ]; then
+      opkg install $missing
+    fi
+  when: openwrt_wireguard_packages | length > 0
+  register: openwrt_wireguard_install
+  changed_when: openwrt_wireguard_install.stdout | trim | length > 0
+
+- name: Restart OpenWrt network after WireGuard proto installation
+  ansible.builtin.raw: "(sleep 1; /etc/init.d/network restart) >/tmp/ansible-wireguard-network-restart.log 2>&1 &"
+  changed_when: true
+  when:
+    - openwrt_wireguard_restart_network_after_package_install | bool
+    - openwrt_wireguard_install is changed
+
+- name: Wait for OpenWrt SSH after WireGuard proto network restart
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    port: "{{ ansible_port | default(22) }}"
+    delay: 5
+    timeout: 90
+    state: started
+  delegate_to: localhost
+  when:
+    - openwrt_wireguard_restart_network_after_package_install | bool
+    - openwrt_wireguard_install is changed
+
+- name: Check WireGuard userspace tool
+  ansible.builtin.raw: "command -v wg && wg --version"
+  register: openwrt_wireguard_check
+  changed_when: false
+
+- name: Select WireGuard model for this OpenWrt host
+  ansible.builtin.set_fact:
+    openwrt_wireguard_site: "{{ wireguard_site }}"
+    openwrt_wireguard_site_members: >-
+      {{
+        (
+          [wireguard_site.hub]
+          if wireguard_site.hub is defined
+          else []
+        )
+        + (
+          wireguard_site.sites
+          if wireguard_site.sites is defined
+          else wireguard_site.spokes | default([])
+        )
+      }}
+  when: openwrt_wireguard_enabled | bool
+
+- name: Select WireGuard member model for this OpenWrt host
+  ansible.builtin.set_fact:
+    openwrt_wireguard_host_site: >-
+      {{
+        (
+          openwrt_wireguard_site_members
+          | selectattr('host', 'equalto', inventory_hostname)
+          | list
+        )
+        | first
+      }}
+  when: openwrt_wireguard_enabled | bool
+
+- name: Validate WireGuard model for this OpenWrt host
+  ansible.builtin.assert:
+    that:
+      - openwrt_wireguard_host_site is mapping
+      - openwrt_wireguard_host_site.active | default(true) | bool
+      - openwrt_wireguard_host_site.address is defined
+      - openwrt_wireguard_host_site.private_key is defined
+      - openwrt_wireguard_host_site.private_key is not search('CHANGE_ME')
+      - openwrt_wireguard_site.endpoint.host is defined
+      - openwrt_wireguard_site.endpoint.port is defined
+      - openwrt_wireguard_site.endpoint.port is not search('CHANGE_ME')
+      - openwrt_wireguard_site.endpoint.fallback.enabled | bool
+      - openwrt_wireguard_site.preferred_transport.type in ['public', 'xp2p', 'xp2p_xray']
+      - openwrt_wireguard_site.preferred_transport.type not in ['xp2p', 'xp2p_xray'] or openwrt_wireguard_site.preferred_transport.star is defined or openwrt_wireguard_site.preferred_transport.endpoint is defined
+      - openwrt_wireguard_site.preferred_transport.type not in ['xp2p', 'xp2p_xray'] or openwrt_wireguard_site.preferred_transport.interface is defined
+      - openwrt_wireguard_site.preferred_transport.type not in ['xp2p', 'xp2p_xray'] or openwrt_wireguard_site.preferred_transport.outbound_tag is defined
+      - openwrt_wireguard_site.preferred_transport.type not in ['xp2p', 'xp2p_xray'] or openwrt_wireguard_site.preferred_transport.routed_cidrs | default([]) | length > 0
+      - openwrt_wireguard_site.preferred_transport.type not in ['xp2p', 'xp2p_xray'] or openwrt_wireguard_site.preferred_transport.route.section is defined
+      - not (openwrt_wireguard_site.preferred_transport.failover.enabled | default(false) | bool) or openwrt_wireguard_site.preferred_transport.failover.switch_delay_seconds | int >= 30
+      - openwrt_wireguard_site.hub_allowed_ips | length > 0
+      - wireguard_hub_public_key is defined
+      - wireguard_hub_public_key is not search('CHANGE_ME')
+      - openwrt_wireguard_host_site.role | default('spoke') != 'hub' or openwrt_wireguard_site.listen_port is defined
+      - openwrt_wireguard_host_site.role | default('spoke') != 'hub' or openwrt_wireguard_site.listen_port is not search('CHANGE_ME')
+    fail_msg: "WireGuard model {{ openwrt_wireguard_site_id }} is incomplete for {{ inventory_hostname }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Set compatibility variables for WireGuard OpenWrt template
+  ansible.builtin.set_fact:
+    openwrt_wireguard_apply_site_id: "{{ openwrt_wireguard_site_id }}"
+    openwrt_wireguard_apply_site: "{{ openwrt_wireguard_site }}"
+    openwrt_wireguard_apply_member: "{{ openwrt_wireguard_host_site }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Build WireGuard OpenWrt apply script
+  ansible.builtin.set_fact:
+    openwrt_wireguard_apply_script: "{{ lookup('ansible.builtin.template', 'openwrt-wireguard-apply.sh.j2') }}"
+  no_log: "{{ openwrt_wireguard_hide_apply_log | bool }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Create local temporary WireGuard OpenWrt apply script file
+  ansible.builtin.tempfile:
+    state: file
+    prefix: ansible-wireguard-{{ openwrt_wireguard_site_id }}-
+    suffix: -apply.sh
+  register: openwrt_wireguard_apply_script_file
+  delegate_to: localhost
+  no_log: "{{ openwrt_wireguard_hide_apply_log | bool }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Write local temporary WireGuard OpenWrt apply script file
+  ansible.builtin.copy:
+    content: "{{ openwrt_wireguard_apply_script }}"
+    dest: "{{ openwrt_wireguard_apply_script_file.path }}"
+    mode: '0600'
+  delegate_to: localhost
+  no_log: "{{ openwrt_wireguard_hide_apply_log | bool }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Apply WireGuard OpenWrt configuration
+  ansible.builtin.script: "{{ openwrt_wireguard_apply_script_file.path }}"
+  register: openwrt_wireguard_apply
+  changed_when: "'changed=true' in openwrt_wireguard_apply.stdout"
+  no_log: "{{ openwrt_wireguard_hide_apply_log | bool }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Remove local temporary WireGuard OpenWrt apply script file
+  ansible.builtin.file:
+    path: "{{ openwrt_wireguard_apply_script_file.path }}"
+    state: absent
+  delegate_to: localhost
+  changed_when: false
+  no_log: "{{ openwrt_wireguard_hide_apply_log | bool }}"
+  when: openwrt_wireguard_enabled | bool
+
+- name: Restart OpenWrt network after WireGuard configuration changes
+  ansible.builtin.raw: |
+    (
+      sleep 1
+      /etc/init.d/network reload || /etc/init.d/network restart
+      ifdown {{ openwrt_wireguard_apply_member.interface_name | default(openwrt_wireguard_apply_site.interface_name) }} >/dev/null 2>&1 || true
+      ifup {{ openwrt_wireguard_apply_member.interface_name | default(openwrt_wireguard_apply_site.interface_name) }}
+    ) >/tmp/ansible-wireguard-{{ openwrt_wireguard_site_id }}-network-reload.log 2>&1 &
+  changed_when: true
+  when:
+    - openwrt_wireguard_enabled | bool
+    - openwrt_wireguard_restart_network | bool
+    - "'network_changed=true' in openwrt_wireguard_apply.stdout"
+
+- name: Wait for OpenWrt SSH after WireGuard network reload
+  ansible.builtin.wait_for:
+    host: "{{ ansible_host | default(inventory_hostname) }}"
+    port: "{{ ansible_port | default(22) }}"
+    delay: 5
+    timeout: 120
+    state: started
+  delegate_to: localhost
+  when:
+    - openwrt_wireguard_enabled | bool
+    - openwrt_wireguard_restart_network | bool
+    - openwrt_wireguard_wait_for_ssh_after_network_reload | bool
+    - "'network_changed=true' in openwrt_wireguard_apply.stdout"
+
+- name: Restart OpenWrt firewall after WireGuard firewall changes
+  ansible.builtin.raw: /etc/init.d/firewall restart
+  changed_when: true
+  when:
+    - openwrt_wireguard_enabled | bool
+    - openwrt_wireguard_restart_firewall | bool
+    - "'firewall_changed=true' in openwrt_wireguard_apply.stdout"
+
+- name: Configure WireGuard endpoint failover
+  ansible.builtin.include_tasks: failover.yml
+  when:
+    - openwrt_wireguard_enabled | bool
+    - openwrt_wireguard_site.preferred_transport.type in ['xp2p', 'xp2p_xray']
+    - openwrt_wireguard_site.preferred_transport.failover.enabled | default(false) | bool

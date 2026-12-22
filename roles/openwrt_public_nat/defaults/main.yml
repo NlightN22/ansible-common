@@ -1,0 +1,13 @@
+---
+openwrt_public_nat_enabled: true
+openwrt_public_nat_apply: false
+openwrt_public_nat_rule_enabled: true
+openwrt_public_nat_src_zone: wan
+openwrt_public_nat_dest_zone: lan
+openwrt_public_nat_managed_tag: infra-ansible-public-nat
+openwrt_public_nat_redirects: []
+openwrt_public_nat_hairpin_redirects: []
+openwrt_public_nat_hairpin_masquerades: []
+openwrt_public_nat_absent_sections: []
+openwrt_public_nat_rollback_paths:
+  - /etc/config/firewall

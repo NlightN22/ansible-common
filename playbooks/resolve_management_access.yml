@@ -1,0 +1,85 @@
+---
+- name: Resolve management access into runtime inventory
+  hosts: "{{ management_resolver_scope_pattern }}"
+  connection: local
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    management_resolver_create_runtime_group: true
+    management_resolver_runtime_group: resolved_management
+    management_resolver_scope_pattern: >-
+      {{
+        management_resolver_scope
+        if (management_resolver_scope | default('') | length > 0)
+        else (
+          target_group
+          if (target_group | default('') | length > 0)
+          else (
+            ansible_limit
+            if ansible_limit is defined and ansible_limit | length > 0 and ansible_limit != 'all'
+            else 'all'
+          )
+        )
+      }}
+    management_resolver_hosts: >-
+      {{
+        query('ansible.builtin.inventory_hostnames', management_resolver_scope_pattern)
+        | difference(['localhost'])
+      }}
+
+  tasks:
+    - name: Resolve management endpoints
+      block:
+        - name: Run management resolver
+          ansible.builtin.include_role:
+            name: ansible_common.core.connectivity_resolver
+      run_once: true
+      delegate_to: localhost
+
+    - name: Add hosts to resolved management runtime group
+      ansible.builtin.add_host:
+        name: "{{ item.key }}"
+        groups: >-
+          {{
+            []
+            + [management_resolver_runtime_group]
+            + (
+                groups
+                | dict2items
+                | selectattr('value', 'contains', item.key)
+                | map(attribute='key')
+                | reject('in', ['all', 'ungrouped'])
+                | list
+              )
+            + ((item.key in (groups.get('linux', []) | default([]))) | ternary([management_resolver_runtime_group ~ '_linux'], []))
+            + ((item.key in (groups.get('openwrt', []) | default([]))) | ternary([management_resolver_runtime_group ~ '_openwrt'], []))
+            + ((item.key in (groups.get('mikrotik', []) | default([]))) | ternary([management_resolver_runtime_group ~ '_mikrotik'], []))
+            + ((item.key in (groups.get('windows', []) | default([]))) | ternary([management_resolver_runtime_group ~ '_windows'], []))
+          }}
+        ansible_host: "{{ item.value.ansible_host }}"
+        selected_management_path: "{{ item.value.selected_path }}"
+        selected_management_source: "{{ item.value.selected_source }}"
+        selected_management_public_fallback_used: "{{ item.value.public_fallback_used }}"
+      loop: "{{ management_effective | dict2items }}"
+      changed_when: false
+      run_once: true
+      when: item.value.ansible_host | length > 0
+
+    - name: Show resolved management endpoints
+      ansible.builtin.debug:
+        var: management_effective
+      run_once: true
+
+- name: Require a non-empty resolved management runtime group
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Validate resolved management hosts
+      ansible.builtin.assert:
+        that:
+          - groups[management_resolver_runtime_group | default('resolved_management')] | default([]) | length > 0
+        fail_msg: >-
+          Management resolver produced no hosts in runtime group
+          {{ management_resolver_runtime_group | default('resolved_management') }}.
+          Check target_group and management endpoint resolution.

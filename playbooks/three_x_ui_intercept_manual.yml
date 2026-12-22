@@ -1,0 +1,47 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt' ~ (':&' ~ target_group if target_group is defined else '') }}"
+
+- name: Set 3x-ui OpenWrt LAN intercept manual mode
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' ~ (':&' ~ target_group if target_group is defined else '') }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  pre_tasks:
+    - name: Load 3x-ui star model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/three_x_ui/{{ three_x_ui_star_id | mandatory }}.yml"
+
+    - name: Select 3x-ui OpenWrt client model
+      ansible.builtin.set_fact:
+        three_x_ui_openwrt_client_model: >-
+          {{
+            (
+              three_x_ui_star.clients
+              | selectattr('host', 'equalto', inventory_hostname)
+              | list
+            ) | first | default({})
+          }}
+
+    - name: Skip OpenWrt hosts outside selected 3x-ui star client scope
+      ansible.builtin.meta: end_host
+      when: three_x_ui_openwrt_client_model | length == 0
+
+  tasks:
+    - name: Require explicit confirmation for 3x-ui LAN intercept manual mode
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_intercept_manual_confirm | default(false) | bool
+          - three_x_ui_intercept_manual_mode | mandatory in ['tunnel', 'public', 'auto']
+        fail_msg: "Set three_x_ui_intercept_manual_confirm=true and three_x_ui_intercept_manual_mode=tunnel|public|auto."
+
+    - name: Set 3x-ui LAN intercept manual mode
+      ansible.builtin.include_role:
+        name: ansible_common.core.three_x_ui_openwrt_routing
+        tasks_from: intercept_manual
+      vars:
+        openwrt_xp2p_three_x_ui_routing: "{{ three_x_ui_star.openwrt_routing }}"

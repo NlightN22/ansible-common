@@ -1,0 +1,57 @@
+#!/usr/bin/env python3
+"""Inspect OpenWrt startup points without executing inspected scripts."""
+import argparse
+from concurrent.futures import ThreadPoolExecutor
+import json
+from pathlib import Path
+import sys
+
+from startup_control.evidence import collect
+from startup_control.policy import draft, plan
+from startup_control.storage import load_model, save_model
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='operation', required=True)
+    discovery = sub.add_parser('discover')
+    discovery.add_argument('--key', required=True)
+    discovery.add_argument('--user', default='root')
+    discovery.add_argument('--port', type=int, default=22)
+    discovery.add_argument('--targets', required=True, help='JSON host-to-resolved-address mapping')
+    discovery.add_argument('--evidence-dir', required=True)
+    discovery.add_argument('--output', required=True, help='Sanitized observation JSON')
+    candidate = sub.add_parser('draft')
+    candidate.add_argument('--observations', required=True)
+    candidate.add_argument('--output', required=True, help='Split model directory')
+    health = sub.add_parser('healthcheck')
+    health.add_argument('--observations', required=True)
+    health.add_argument('--model', required=True)
+    args = parser.parse_args()
+    if args.operation == 'discover':
+        targets = json.loads(Path(args.targets).read_text())
+        root = Path(args.evidence_dir)
+        root.mkdir(mode=0o700, parents=True, exist_ok=False)
+        def one(pair):
+            host, address = pair
+            if not host or Path(host).name != host or host in ('.', '..'):
+                raise ValueError('Invalid inventory host identity')
+            return host, collect(host, address, root, key=args.key, user=args.user, port=args.port)
+        with ThreadPoolExecutor(max_workers=4) as executor:
+            results = dict(executor.map(one, targets.items()))
+        Path(args.output).write_text(json.dumps(results, indent=2) + '\n')
+        print(json.dumps({'hosts': len(results), 'evidence_dir': str(root)}))
+    elif args.operation == 'draft':
+        observations = json.loads(Path(args.observations).read_text())
+        save_model(args.output, draft(observations))
+    else:
+        observations = json.loads(Path(args.observations).read_text())
+        model = load_model(args.model)
+        results = [plan(model, host, value) for host, value in observations.items()]
+        print(json.dumps(results, indent=2))
+        return 1 if any(p['changes'] or p['service_changes'] or not p['approved'] for p in results) else 0
+    return 0
+
+
+if __name__ == '__main__':
+    sys.exit(main())

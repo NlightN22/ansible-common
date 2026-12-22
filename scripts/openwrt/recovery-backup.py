@@ -19,7 +19,7 @@ def main() -> None:
         parser.add_argument("--" + name, required=True)
     parser.add_argument("--port", type=int, default=22)
     parser.add_argument("--known-hosts")
-    parser.add_argument("--output-root", default="/secure/backups/openwrt-model-reconcile")
+    parser.add_argument("--output-root", default="/var/backups/openwrt-model-reconcile")
     args = parser.parse_args()
 
     if not re.fullmatch(r"[A-Za-z0-9_.-]+", args.host):
@@ -33,7 +33,7 @@ def main() -> None:
     command = (
         "set -eu; set -- /etc/config /etc/init.d; "
         "for path in /usr/local/sbin /etc/sing-box /etc/xp2p/config-client "
-        "/etc/three-x-ui-openwrt-routing; do "
+        "/etc/xp2p/xp2p-client.toml /etc/xp2p/dns-forward-state.json /etc/three-x-ui-openwrt-routing /etc/xp2p-policy /usr/libexec/xp2p-policy /usr/libexec/openwrt-intercept-control; do "
         '[ ! -e "$path" ] || set -- "$@" "$path"; done; '
         "if [ -f /usr/libexec/openwrt-route-control-runtime ]; then "
         'set -- "$@" /usr/libexec/openwrt-route-control-runtime; fi; '

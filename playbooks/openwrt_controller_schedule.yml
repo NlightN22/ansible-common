@@ -1,0 +1,10 @@
+---
+- name: Install model-declared maintenance schedules on the controller
+  hosts: localhost
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Configure controller maintenance schedules
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_common
+        tasks_from: controller_schedule

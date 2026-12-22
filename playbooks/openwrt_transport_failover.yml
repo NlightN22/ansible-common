@@ -1,0 +1,113 @@
+---
+- name: Require an explicit OpenWrt failover scope
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Validate failover scope and confirmation
+      ansible.builtin.assert:
+        that:
+          - target_group is defined
+          - target_group | string | length > 0
+          - openwrt_transport_failover_apply_confirm | default(false) | bool
+        fail_msg: >-
+          OpenWrt transport failover requires an explicit target_group and
+          -e openwrt_transport_failover_apply_confirm=true.
+
+- name: Resolve management access for generic OpenWrt transport failover
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "openwrt:&{{ target_group | default('__missing_target_group__') }}"
+
+- name: Apply generic OpenWrt transport failover dataplane
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt:&' ~ (target_group | default('__missing_target_group__')) }}"
+  gather_facts: false
+  serial: 1
+  vars:
+    openwrt_rollback_paths:
+      - /etc/config/network
+      - /etc/config/firewall
+      - /etc/xp2p/config-client/routing.rules.after-xp2p-managed.json
+      - /usr/local/sbin/openwrt-transport-failover
+      - /etc/init.d/openwrt-transport-failover
+  tasks:
+    - name: Load the selected OpenWrt router model for preflight
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+        name: openwrt_transport_failover_preflight_router_document
+
+    - name: Load declared transport models for preflight
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/transports/{{ item }}.yml"
+        name: openwrt_transport_failover_preflight_transport_document
+      loop: >-
+        {{ [openwrt_transport_failover_preflight_router_document.openwrt_router.transports.preferred]
+           + openwrt_transport_failover_preflight_router_document.openwrt_router.transports.fallbacks }}
+      register: openwrt_transport_failover_preflight_transport_loads
+
+    - name: Build transport endpoint preflight list
+      ansible.builtin.set_fact:
+        openwrt_transport_failover_preflight_endpoints: >-
+          {{ openwrt_transport_failover_preflight_transport_loads.results
+             | map(attribute='ansible_facts.openwrt_transport_failover_preflight_transport_document.transport.endpoint.address')
+             | select('defined') | unique | list }}
+
+    - name: Run read-only OpenWrt transport route safety preflight
+      ansible.builtin.raw: |
+        set -eu
+        unsafe=''
+        management_route="$(ip -4 route get '{{ ansible_host }}' 2>/dev/null || true)"
+        printf 'MANAGEMENT_ROUTE=%s\n' "$management_route"
+        case "$management_route" in
+          *" table 100"*|*" dev tun"*|*" dev xp2pc"*) unsafe="$unsafe management_path" ;;
+        esac
+        default_route="$(ip -4 route show default 2>/dev/null || true)"
+        printf 'DEFAULT_ROUTE=%s\n' "$default_route"
+        [ -n "$default_route" ] || unsafe="$unsafe missing_default_route"
+        rules="$(ip -4 rule show 2>/dev/null || true)"
+        routes="$(ip -4 route show table 100 2>/dev/null || true)"
+        printf 'POLICY_RULES=%s\n' "$rules"
+        printf 'POLICY_TABLE_100=%s\n' "$routes"
+        case "$rules $routes" in
+          *"to 0.0.0.0/0"*" dev xp2pc"*|*"lookup 100"*" dev tun"*) unsafe="$unsafe unsafe_policy_table" ;;
+        esac
+        for destination in 10.0.0.1 172.16.0.1 192.168.0.1 198.18.0.1 127.0.0.1 {% for endpoint in openwrt_transport_failover_preflight_endpoints %}{{ endpoint }} {% endfor %}; do
+          route="$(ip -4 route get "$destination" 2>/dev/null || true)"
+          printf 'DESTINATION_ROUTE=%s %s\n' "$destination" "$route"
+          case "$route" in
+            *" table 100"*|*" dev tun"*) unsafe="$unsafe destination_policy_capture:$destination" ;;
+          esac
+        done
+        if [ -n "$unsafe" ]; then
+          printf 'PREFLIGHT_UNSAFE=%s\n' "$unsafe"
+          exit 1
+        fi
+        printf 'PREFLIGHT_SAFE=true\n'
+      register: openwrt_transport_failover_preflight
+      changed_when: false
+
+    - name: Prepare persistent rollback protection for transport failover
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+
+    - name: Apply generic transport failover under persistent rollback guard
+      block:
+        - name: Arm persistent rollback guard before transport failover apply
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_rollback
+            tasks_from: arm
+
+        - name: Install generic transport failover without 3x-ui workflow
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_transport_failover
+            tasks_from: generic_apply
+
+        - name: Cancel persistent rollback guard after transport failover apply
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_rollback
+            tasks_from: cancel
+      rescue:
+        - name: Keep rollback guard armed after failed transport failover apply
+          ansible.builtin.fail:
+            msg: >-
+              OpenWrt transport failover apply failed on {{ inventory_hostname }};
+              persistent rollback guard remains armed.

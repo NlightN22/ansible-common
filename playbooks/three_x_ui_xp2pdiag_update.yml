@@ -1,0 +1,19 @@
+---
+- name: Update xp2pdiag service on 3x-ui hubs
+  hosts: "{{ 'three_x_ui_hubs' ~ (':&' ~ target_group if target_group is defined else '') }}"
+  become: true
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  tasks:
+    - name: Require explicit confirmation for xp2pdiag update
+      ansible.builtin.assert:
+        that:
+          - three_x_ui_xp2pdiag_update_confirm | default(false) | bool
+        fail_msg: "Set three_x_ui_xp2pdiag_update_confirm=true before updating xp2pdiag."
+
+    - name: Pull and restart xp2pdiag service
+      ansible.builtin.include_role:
+        name: ansible_common.core.three_x_ui_hub
+        tasks_from: xp2pdiag_update

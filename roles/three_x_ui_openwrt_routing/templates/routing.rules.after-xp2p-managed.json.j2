@@ -1,0 +1,99 @@
+{
+    "rules": [
+{% set routing_ns = namespace(domains=[], ipv4_cidrs=[]) %}
+{% for route in three_x_ui_openwrt_routing_proxy_routes | default([]) %}
+{% set routing_ns.domains = routing_ns.domains + (route.domains | default([route.fqdn] if route.fqdn is defined else [])) %}
+{% set routing_ns.ipv4_cidrs = routing_ns.ipv4_cidrs + (route.ipv4_cidrs | default([route.expected_ipv4 ~ '/32'] if route.expected_ipv4 is defined else [])) %}
+{% endfor %}
+{% set direct_cidrs = three_x_ui_openwrt_routing_xray_direct_cidrs | default([]) | unique | list %}
+{% if direct_cidrs | length > 0 %}
+        {
+            "type": "field",
+            "ip": [
+{% for cidr in direct_cidrs %}
+                "{{ cidr }}"{% if not loop.last %},{% endif %}
+{% endfor %}
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_xray_direct_outbound_tag | default('direct') }}"
+        },
+{% endif %}
+{% set probe_ns = namespace(ipv4_cidrs=[]) %}
+{% for candidate in openwrt_xp2p_three_x_ui_transport_candidates | default([]) %}
+{% for probe in candidate.probes | default([]) if probe.type == 'socks_http' %}
+{% for address in probe.destination_ipv4 | default([]) if address is string %}
+{% set probe_cidr = address ~ '/32' %}
+{% if probe_cidr not in probe_ns.ipv4_cidrs %}{% set probe_ns.ipv4_cidrs = probe_ns.ipv4_cidrs + [probe_cidr] %}{% endif %}
+{% endfor %}
+{% endfor %}
+{% endfor %}
+{% if probe_ns.ipv4_cidrs | length > 0 %}
+        {
+            "type": "field",
+            "ip": [
+{% for cidr in probe_ns.ipv4_cidrs %}
+                "{{ cidr }}"{% if not loop.last %},{% endif %}
+{% endfor %}
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_outbound_tag }}"
+        },
+{% endif %}
+        {
+            "type": "field",
+            "domain": [
+                "2ip.me",
+                "ipinfo.io"
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_outbound_tag }}"
+        },
+{% set route_domains = routing_ns.domains | reject('equalto', '') | unique | list %}
+{% set route_ipv4_cidrs = routing_ns.ipv4_cidrs | reject('equalto', '') | unique | list %}
+{% if route_domains | length > 0 %}
+        {
+            "type": "field",
+            "domain": [
+{% for domain in route_domains %}
+                "full:{{ domain }}"{% if not loop.last %},{% endif %}
+{% endfor %}
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_route_outbound_tag }}"
+        },
+{% endif %}
+{% if route_ipv4_cidrs | length > 0 %}
+        {
+            "type": "field",
+            "ip": [
+{% for cidr in route_ipv4_cidrs %}
+                "{{ cidr }}"{% if not loop.last %},{% endif %}
+{% endfor %}
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_route_outbound_tag }}"
+        },
+{% endif %}
+        {
+            "type": "field",
+            "domain": [
+                "ext:geosite_RU.dat:ru-blocked"
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_outbound_tag }}"
+        },
+        {
+            "type": "field",
+            "ip": [
+                "ext:geoip_RU.dat:ru-blocked"
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_outbound_tag }}"
+        },
+        {
+            "type": "field",
+            "ip": [
+                "ext:re-filter.dat:re-filter"
+            ],
+            "outboundTag": "{{ three_x_ui_openwrt_routing_proxy_outbound_tag }}"
+        },
+        {
+            "type": "field",
+            "network": "tcp,udp",
+            "outboundTag": "{{ three_x_ui_openwrt_routing_final_outbound_tag | default('direct') }}"
+        }
+    ]
+}

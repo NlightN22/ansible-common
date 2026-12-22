@@ -1,0 +1,17 @@
+---
+openwrt_config_backup_root: /var/backups/openwrt
+openwrt_config_backup_incoming_dir: "{{ openwrt_config_backup_root }}/incoming"
+openwrt_config_backup_archive_dir: "{{ openwrt_config_backup_root }}/archive"
+openwrt_config_backup_log_dir: "{{ openwrt_config_backup_root }}/logs"
+
+openwrt_config_backup_require_secure_mount: false
+openwrt_config_backup_secure_mountpoint: /var/backups
+
+openwrt_config_backup_remote_dir: /tmp
+openwrt_config_backup_run_id: "{{ lookup('pipe', 'date +%Y%m%d-%H%M%S') }}"
+openwrt_config_backup_file_prefix: openwrt-config
+openwrt_config_backup_retention_days: 14
+openwrt_config_backup_keep_per_host: 14
+openwrt_config_backup_scp_legacy_protocol: true
+openwrt_config_backup_sysupgrade_paths:
+  - /etc/xp2p

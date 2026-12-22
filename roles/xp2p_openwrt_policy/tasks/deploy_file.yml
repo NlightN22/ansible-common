@@ -1,0 +1,33 @@
+---
+- name: Stage a runtime artifact outside watched configuration trees
+  ansible.builtin.raw: |
+    set -eu
+    stage='/tmp/xp2p-policy-{{ runtime_artifact.target | basename }}.ansible'
+    if [ '{{ artifact_chunk_index }}' = 0 ]; then : > "$stage"; fi
+    printf '%s' {{ item | quote }} >> "$stage"
+  loop: "{{ runtime_artifact.content | list | batch(1536) | map('join') | list }}"
+  loop_control:
+    index_var: artifact_chunk_index
+    label: "artifact chunk {{ artifact_chunk_index + 1 }}"
+  changed_when: false
+  no_log: "{{ runtime_artifact.secret | default(false) }}"
+
+- name: Install the complete runtime artifact idempotently
+  ansible.builtin.raw: |
+    set -eu
+    stage='/tmp/xp2p-policy-{{ runtime_artifact.target | basename }}.ansible'
+    target={{ runtime_artifact.target | quote }}
+    {% if runtime_artifact.shell | default(false) %}sh -n "$stage"{% endif %}
+    mkdir -p "$(dirname "$target")"
+    if [ -f "$target" ] && cmp -s "$stage" "$target"; then
+      rm "$stage"
+      echo changed=false
+    else
+      cp "$stage" "${target}.ansible"
+      chmod {{ runtime_artifact.mode | default('0755') }} "${target}.ansible"
+      mv "${target}.ansible" "$target"
+      rm "$stage"
+      echo changed=true
+    fi
+  register: xp2p_policy_artifact_install
+  changed_when: "'changed=true' in xp2p_policy_artifact_install.stdout"

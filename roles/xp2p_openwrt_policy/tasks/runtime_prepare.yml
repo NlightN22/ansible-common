@@ -1,0 +1,74 @@
+---
+- name: Require a verified external recovery archive for policy interception
+  ansible.builtin.assert:
+    that:
+      - xp2p_openwrt_policy_external_backup.path | default('') is match('^/')
+      - xp2p_openwrt_policy_external_backup.sha256 | default('') is match('^[a-fA-F0-9]{64}$')
+      - not xp2p_openwrt_policy_runtime_dir.startswith('/etc/xp2p/')
+      - not xp2p_openwrt_policy_runtime_config_dir.startswith('/etc/xp2p/')
+    fail_msg: "Supply external_backup.path and sha256 for a retained control-node recovery archive."
+
+- name: Verify the external recovery archive on the controller
+  ansible.builtin.stat:
+    path: "{{ xp2p_openwrt_policy_external_backup.path }}"
+    checksum_algorithm: sha256
+  register: xp2p_policy_external_backup_stat
+  delegate_to: localhost
+
+- name: Check recovery archive integrity
+  ansible.builtin.assert:
+    that:
+      - xp2p_policy_external_backup_stat.stat.isreg | default(false)
+      - xp2p_policy_external_backup_stat.stat.size | default(0) | int > 0
+      - xp2p_policy_external_backup_stat.stat.checksum == xp2p_openwrt_policy_external_backup.sha256 | lower
+
+- name: Select isolated runtime and rollback paths
+  ansible.builtin.set_fact:
+    xp2p_policy_config_path: "{{ xp2p_openwrt_policy_runtime_config_dir }}/{{ xp2p_openwrt_policy_runtime_plan.id }}.json"
+    xp2p_policy_service_path: "/etc/init.d/xp2p-policy-{{ xp2p_openwrt_policy_runtime_plan.id }}"
+    xp2p_policy_rollback_root: "/etc/ansible-rollback/xp2p-policy-{{ xp2p_openwrt_policy_runtime_plan.id }}"
+
+- name: Bind the runtime to its persistent rollback guard
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_runtime_plan: >-
+      {{ xp2p_openwrt_policy_runtime_plan | combine({'rollback_marker': xp2p_policy_rollback_root ~ '/runtime/armed'}) }}
+
+- name: Stage the platform intercept controller
+  ansible.builtin.include_tasks: deploy_file.yml
+  vars:
+    runtime_artifact:
+      target: /usr/libexec/openwrt-intercept-control
+      content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/intercept-control', rstrip=false) }}"
+      shell: true
+
+- name: Stage the preflight contract outside watched trees
+  ansible.builtin.raw: |
+    umask 077
+    printf '%s' {{ xp2p_openwrt_policy_runtime_plan | to_json | quote }} > /tmp/xp2p-policy-preflight.json
+  changed_when: false
+  no_log: true
+
+- name: Audit the live management path and intercept ownership
+  ansible.builtin.raw: /usr/libexec/openwrt-intercept-control preflight /tmp/xp2p-policy-preflight.json
+  register: xp2p_policy_intercept_preflight
+  changed_when: false
+
+- name: Retain an IPv4 SSH peer as an explicit management exclusion
+  ansible.builtin.set_fact:
+    xp2p_openwrt_policy_runtime_plan: >-
+      {{ xp2p_openwrt_policy_runtime_plan | combine({'intercept': {
+           'private_cidrs': xp2p_openwrt_policy_runtime_plan.intercept.private_cidrs |
+             union([(xp2p_policy_intercept_preflight.stdout | from_json).ssh_peer ~ '/32'])
+         }}, recursive=true) }}
+  when: (xp2p_policy_intercept_preflight.stdout | from_json).ssh_peer is match('^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$')
+
+- name: Check runtime prerequisites and reject a competing single-chain controller
+  ansible.builtin.raw: |
+    set -eu
+    for tool in jq curl ip uci logger; do command -v "$tool" >/dev/null; done
+    legacy=/etc/init.d/openwrt-transport-failover
+    if [ -x "$legacy" ] && { "$legacy" enabled >/dev/null 2>&1 || "$legacy" running >/dev/null 2>&1; }; then
+      echo 'Disable the single-chain controller explicitly before multi-policy adoption' >&2
+      exit 1
+    fi
+  changed_when: false

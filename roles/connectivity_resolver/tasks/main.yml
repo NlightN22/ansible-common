@@ -1,0 +1,51 @@
+---
+- name: Load generated management address observations
+  ansible.builtin.include_vars:
+    file: "{{ management_resolver_generated_file }}"
+    name: management_generated_model
+
+- name: Load manual management overrides
+  ansible.builtin.include_vars:
+    file: "{{ management_resolver_overrides_file }}"
+    name: management_override_model
+
+- name: Initialize management resolver state
+  ansible.builtin.set_fact:
+    management_discovered: "{{ management_generated_model.management_discovered | default({}) }}"
+    management_overrides: "{{ management_override_model.management_overrides | default({}) }}"
+    management_candidates: {}
+    management_effective: {}
+    management_resolution_failures: []
+
+- name: Detect local default route devices for resolver
+  ansible.builtin.command: ip route show default
+  delegate_to: localhost
+  register: management_resolver_default_routes
+  changed_when: false
+  failed_when: false
+
+- name: Store local default route devices for resolver
+  ansible.builtin.set_fact:
+    management_resolver_default_route_devices: "{{ management_resolver_default_routes.stdout | regex_findall(' dev ([^ ]+)') | unique }}"
+
+- name: Validate management resolver policy
+  ansible.builtin.include_tasks: validate_policy.yml
+
+- name: Build management candidates
+  ansible.builtin.include_tasks: build_candidates.yml
+  loop: "{{ management_resolver_hosts }}"
+  loop_control:
+    loop_var: management_resolver_host
+
+- name: Select management endpoints
+  ansible.builtin.include_tasks: select_endpoint.yml
+  loop: "{{ management_resolver_hosts }}"
+  loop_control:
+    loop_var: management_resolver_host
+
+- name: Fail when management endpoint resolution failed
+  ansible.builtin.fail:
+    msg: "{{ management_resolution_failures }}"
+  when:
+    - management_resolver_defaults.safety.fail_if_no_endpoint | default(true) | bool
+    - management_resolution_failures | length > 0

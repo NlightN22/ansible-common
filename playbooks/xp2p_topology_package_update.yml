@@ -1,0 +1,77 @@
+---
+- name: Build XP2P package update scope from model
+  hosts: localhost
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  tasks:
+    - name: Load XP2P star model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir | mandatory }}/models/xp2p/{{ xp2p_star_id | mandatory }}.yml"
+
+    - name: Add model XP2P members to package update runtime group
+      ansible.builtin.add_host:
+        name: "{{ item.host }}"
+        groups:
+          - xp2p_package_update_model_members
+          - "xp2p_package_update_model_{{ item.platform | default('openwrt') }}"
+      loop: "{{ [xp2p_star.hub | combine({'platform': xp2p_star.hub.platform | default('linux')})] + xp2p_star.clients }}"
+      changed_when: false
+
+- name: Resolve XP2P package update management access
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: >-
+      {{
+        xp2p_package_update_management_resolver_scope
+        | default(
+            'xp2p_package_update_model_members'
+            ~ (':&' ~ target_group if target_group is defined else '')
+          )
+      }}
+
+- name: Update XP2P package on model members
+  hosts: >-
+    {{
+      xp2p_package_update_target_group
+      | default(
+          (management_resolver_runtime_group | default('resolved_management'))
+          ~ (':&' ~ target_group if target_group is defined else '')
+        )
+    }}
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+    - name: Select XP2P member context
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_member_context
+
+  tasks:
+    - name: Require explicit confirmation for XP2P package update
+      ansible.builtin.assert:
+        that:
+          - xp2p_package_update_enabled | default(false) | bool
+        fail_msg: "Set xp2p_package_update_enabled=true before updating xp2p packages."
+
+    - name: Update XP2P package
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_package_update

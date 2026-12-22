@@ -1,0 +1,100 @@
+---
+- name: Resolve management access for OpenWrt LAN DNS apply
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "openwrt:&{{ target_group | mandatory }}"
+
+- name: Configure OpenWrt LAN DNS advertisements
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' }}"
+  gather_facts: false
+  serial: 1
+  pre_tasks:
+    - name: Load selected DNS model
+      ansible.builtin.include_vars:
+        file: >-
+          {{ inventory_env_dir | mandatory
+             }}/models/dns/{{ dns_model_id | mandatory }}.yml
+  vars:
+    lan_dns_servers: >-
+      {{ dns_topology.dhcp_dns_servers[inventory_hostname] | default([]) }}
+    lan_dhcp_gateway: "{{ openwrt_lan_dhcp_gateway | default('') }}"
+
+  tasks:
+    - name: Validate LAN DNS variables
+      ansible.builtin.assert:
+        that:
+          - lan_dhcp_gateway | length > 0 or lan_dns_servers | length > 0
+        fail_msg: "Define a LAN DHCP gateway or both LAN DNS servers for {{ inventory_hostname }}."
+
+    - name: Prepare rollback guard for LAN DNS changes
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+      vars:
+        openwrt_rollback_paths:
+          - /etc/config/dhcp
+
+    - name: Arm rollback guard before LAN DNS changes
+      ansible.builtin.include_role:
+        name: ansible_common.core.openwrt_rollback
+        tasks_from: arm
+
+    - name: Apply and verify LAN DNS advertisements
+      block:
+        - name: Configure DHCP option 6 for LAN DNS
+          ansible.builtin.raw: |
+            set -eu
+            desired_dns=''
+            {% if lan_dns_servers | length > 0 %}
+            desired_dns='6,{{ lan_dns_servers | join(",") }}'
+            {% endif %}
+            desired_gateway='3,{{ lan_dhcp_gateway }}'
+            replace_gateway='{{ (lan_dhcp_gateway | length > 0) | ternary("1", "0") }}'
+            current="$(uci -q get dhcp.lan.dhcp_option || true)"
+
+            uci -q delete dhcp.lan.dhcp_option || true
+            {% raw %}
+            printf '%s\n' "$current" |
+              tr ' ' '\n' |
+              while IFS= read -r option; do
+                [ -n "$option" ] || continue
+                case "$option" in
+                  6,*)
+                    [ -n "$desired_dns" ] || uci add_list "dhcp.lan.dhcp_option=$option"
+                    ;;
+                  3,*)
+                    [ "$replace_gateway" = 0 ] && uci add_list "dhcp.lan.dhcp_option=$option"
+                    ;;
+                  *) uci add_list "dhcp.lan.dhcp_option=$option" ;;
+                esac
+              done
+            {% endraw %}
+            [ -n "$desired_dns" ] && uci add_list "dhcp.lan.dhcp_option=$desired_dns"
+            [ "$replace_gateway" = 1 ] && uci add_list "dhcp.lan.dhcp_option=$desired_gateway"
+
+            uci commit dhcp
+            nohup /etc/init.d/dnsmasq restart >/tmp/ansible-dnsmasq-restart.log 2>&1 </dev/null &
+          register: lan_dns_apply
+          changed_when: true
+          failed_when: false
+
+        - name: Verify persisted LAN DNS DHCP option
+          ansible.builtin.raw: |
+            set -eu
+            expected='6,{{ lan_dns_servers | join(",") }}'
+            actual="$(uci -q get dhcp.lan.dhcp_option || true)"
+            printf '%s\n' "$actual" |
+              tr ' ' '\n' |
+              grep -F -x "$expected"
+          register: lan_dns_verify
+          changed_when: false
+          when: lan_dns_servers | length > 0
+
+        - name: Cancel rollback guard after successful LAN DNS verification
+          ansible.builtin.include_role:
+            name: ansible_common.core.openwrt_rollback
+            tasks_from: cancel
+
+      rescue:
+        - name: Leave rollback guard armed after failed LAN DNS apply
+          ansible.builtin.fail:
+            msg: "LAN DNS apply failed on {{ inventory_hostname }}; rollback guard remains armed."

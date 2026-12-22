@@ -1,0 +1,95 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ target_group | mandatory }}"
+
+- name: Reconcile XP2P external endpoint heartbeat policy
+  hosts: "{{ target_group | mandatory }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    xp2p_external_heartbeat_model_files: >-
+      {{
+        query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/three_x_ui/*.yml')
+      }}
+    xp2p_external_heartbeat_reset_capability_cache: false
+    xp2p_external_heartbeat_settle_seconds: 20
+
+  pre_tasks:
+    - name: Require explicit confirmation for XP2P external heartbeat changes
+      ansible.builtin.assert:
+        that:
+          - xp2p_external_heartbeat_reconcile_enabled | default(false) | bool
+        fail_msg: "Set xp2p_external_heartbeat_reconcile_enabled=true before reconciling XP2P external heartbeat settings."
+
+    - name: Validate XP2P external heartbeat model input
+      ansible.builtin.assert:
+        that:
+          - xp2p_external_heartbeat_model_files is sequence
+          - xp2p_external_heartbeat_model_files is not string
+          - xp2p_external_heartbeat_model_files | length > 0
+        fail_msg: "Set xp2p_external_heartbeat_model_files to at least one external endpoint model file."
+
+    - name: Build declared XP2P external endpoint intents
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_client_endpoint_intents
+      vars:
+        xp2p_client_endpoint_intent_model_files: "{{ xp2p_external_heartbeat_model_files }}"
+        xp2p_client_endpoint_intent_node_id: "{{ inventory_hostname }}"
+
+    - name: Skip hosts without declared XP2P external endpoints
+      ansible.builtin.meta: end_host
+      when: resolved_xp2p_client_endpoints | length == 0
+
+  tasks:
+    - name: Reconcile XP2P external endpoint health settings
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_client_endpoints
+      vars:
+        xp2p_client_endpoints_operation: apply
+        xp2p_client_endpoints: "{{ resolved_xp2p_client_endpoints }}"
+        xp2p_client_endpoints_reset_heartbeat_capability_cache: "{{ xp2p_external_heartbeat_reset_capability_cache }}"
+        xp2p_client_endpoints_settle_seconds: "{{ xp2p_external_heartbeat_settle_seconds }}"
+
+    - name: Collect XP2P external endpoint health details
+      ansible.builtin.raw: xp2p client state --health-details
+      register: xp2p_external_heartbeat_health_details
+      changed_when: false
+
+    - name: Validate XP2P external endpoints use diag heartbeat checks
+      ansible.builtin.raw: |
+        set -eu
+        tags='{{ resolved_xp2p_client_endpoints | ansible_common.core.xp2p_client_endpoint_tags | join(" ") }}'
+        xp2p client state --health-details | awk -v tags="$tags" '
+          BEGIN {
+            split(tags, expected, " ")
+            for (idx in expected) {
+              if (expected[idx] != "") {
+                want[expected[idx]] = 1
+              }
+            }
+          }
+          $1 in want {
+            seen[$1] = 1
+            if ($3 != "healthy" || $4 != "auto" || $5 != "xp2p-diag") {
+              bad[$1] = "status=" $3 ", mode=" $4 ", check=" $5 ", failure_stage=" $8
+            }
+          }
+          END {
+            failed = 0
+            for (tag in want) {
+              if (!(tag in seen)) {
+                print "missing " tag
+                failed = 1
+              } else if (tag in bad) {
+                print tag " " bad[tag]
+                failed = 1
+              }
+            }
+            exit failed
+          }
+        '
+      changed_when: false

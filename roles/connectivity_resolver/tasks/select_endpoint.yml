@@ -1,0 +1,82 @@
+---
+- name: Check local routes for private management candidates
+  ansible.builtin.command: "ip route get {{ item.address }}"
+  delegate_to: localhost
+  loop: "{{ candidates }}"
+  register: management_resolver_candidate_routes
+  changed_when: false
+  failed_when: false
+  vars:
+    candidates: "{{ management_candidates[management_resolver_host] | default([]) }}"
+  when:
+    - management_resolver_private_route_check_enabled | bool
+    - item.path in ['vpn', 'lan']
+
+- name: Keep only locally routable private management candidates
+  ansible.builtin.set_fact:
+    management_resolver_route_filtered_candidates: "{{ route_filtered_document | from_yaml }}"
+  vars:
+    candidates: "{{ management_candidates[management_resolver_host] | default([]) }}"
+    route_results: "{{ management_resolver_candidate_routes.results | default([]) }}"
+    route_filtered_document: |
+      {%- set ns = namespace(items=[]) -%}
+      {%- for candidate in candidates -%}
+      {%- if not (management_resolver_private_route_check_enabled | bool) or candidate.path not in ['vpn', 'lan'] -%}
+      {%- set ns.items = ns.items + [candidate] -%}
+      {%- else -%}
+      {%- set route = (route_results | selectattr('item.address', 'equalto', candidate.address) | list | first | default({})) -%}
+      {%- set stdout = route.stdout | default('') -%}
+      {%- set route_devices = stdout | regex_findall(' dev ([^ ]+)') -%}
+      {%- set default_devices = management_resolver_default_route_devices | default([]) -%}
+      {%- if (route.rc | default(1) | int) == 0 and route_devices | length > 0 and (route_devices | intersect(default_devices) | length == 0) -%}
+      {%- set ns.items = ns.items + [candidate | combine({'route': stdout})] -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.items | to_yaml }}
+
+- name: Select resolver endpoint for host
+  ansible.builtin.set_fact:
+    management_effective: >-
+      {{
+        management_effective
+        | combine({management_resolver_host: (selection_document | from_yaml)}, recursive=True)
+      }}
+    management_resolution_failures: >-
+      {{
+        management_resolution_failures
+        + ((((selection_document | from_yaml).ansible_host | default('')) | length == 0)
+          | ternary(['No management endpoint selected for ' ~ management_resolver_host], []))
+      }}
+  vars:
+    override: "{{ management_overrides[management_resolver_host] | default({}) }}"
+    candidates: "{{ management_candidates[management_resolver_host] | default([]) }}"
+    selectable_candidates: "{{ management_resolver_route_filtered_candidates | default(candidates) }}"
+    disabled_paths: "{{ override.disabled_paths | default([]) }}"
+    path_order: "{{ override.preferred_paths | default(management_resolver_defaults.candidate_order) }}"
+    public_allowed: >-
+      {{
+        override.allow_public_fallback | default(
+          hostvars[management_resolver_host].allow_public_fallback
+            | default(management_resolver_defaults.public_fallback.enabled | default(false))
+        ) | bool
+      }}
+    selection_document: |
+      {%- set ns = namespace(selected={}) -%}
+      {%- if override.force_ansible_host is defined -%}
+      {%- set ns.selected = {'ansible_host': override.force_ansible_host, 'selected_path': 'forced', 'selected_source': 'manual_override', 'public_fallback_used': false, 'reason': override.force_reason | default('Forced endpoint selected by operator override.')} -%}
+      {%- else -%}
+      {%- for path_name in path_order if ns.selected == {} -%}
+      {%- if path_name not in disabled_paths and (path_name != 'public' or public_allowed) -%}
+      {%- set matches = selectable_candidates | selectattr('path', 'equalto', path_name) | list -%}
+      {%- if matches | length > 0 -%}
+      {%- set first = matches[0] -%}
+      {%- set ns.selected = {'ansible_host': first.address, 'selected_path': path_name, 'selected_source': first.source, 'public_fallback_used': path_name == 'public', 'reason': (path_name == 'public') | ternary('Public fallback selected by explicit policy.', 'Management candidate selected by policy.')} -%}
+      {%- endif -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endif -%}
+      {%- if ns.selected == {} -%}
+      {%- set ns.selected = {'ansible_host': '', 'selected_path': '', 'selected_source': '', 'public_fallback_used': false, 'reason': 'No candidate matched resolver policy.'} -%}
+      {%- endif -%}
+      {{ ns.selected | to_yaml }}

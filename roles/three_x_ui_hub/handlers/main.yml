@@ -1,0 +1,28 @@
+---
+- name: Restart Docker
+  ansible.builtin.service:
+    name: docker
+    state: restarted
+
+- name: Apply nftables
+  ansible.builtin.shell: |
+    set -euo pipefail
+    nft list table inet three_x_ui_hub_filter >/dev/null 2>&1 && nft delete table inet three_x_ui_hub_filter || true
+    nft -f /etc/nftables.conf
+  args:
+    executable: /bin/bash
+
+- name: Reconcile 3x-ui compose project
+  ansible.builtin.command: docker compose up -d
+  args:
+    chdir: "{{ three_x_ui_hub_project_dir }}"
+
+- name: Restart 3x-ui container
+  ansible.builtin.command: docker compose restart 3x-ui
+  args:
+    chdir: "{{ three_x_ui_hub_project_dir }}"
+
+- name: Recreate 3x-ui containers after certificate change
+  ansible.builtin.command: docker compose up -d --force-recreate 3x-ui xp2pdiag
+  args:
+    chdir: "{{ three_x_ui_hub_project_dir }}"

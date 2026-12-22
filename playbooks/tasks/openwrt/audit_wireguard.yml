@@ -1,0 +1,11 @@
+---
+- name: Audit one WireGuard owner and retain failures
+  block:
+    - name: Compare exact model-owned endpoint artifacts
+      ansible.builtin.include_tasks: reconcile_wireguard.yml
+      vars:
+        openwrt_endpoint_repair: false
+  rescue:
+    - name: Preserve endpoint drift while auditing remaining owners
+      ansible.builtin.set_fact:
+        openwrt_failover_endpoint_failed: true

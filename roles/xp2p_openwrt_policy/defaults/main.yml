@@ -9,7 +9,12 @@ xp2p_openwrt_policy_dat_cache_dir: "{{ playbook_dir }}/.cache/xp2p-policy-dat"
 xp2p_openwrt_policy_dat_force: false
 xp2p_openwrt_policy_dat_transfer_mode: scp
 xp2p_openwrt_policy_dat_transfer_timeout_seconds: 1800
+xp2p_openwrt_policy_external_backup: {}
+xp2p_openwrt_policy_sniffing_required: false
+xp2p_openwrt_policy_runtime_dir: /usr/libexec/xp2p-policy
+xp2p_openwrt_policy_runtime_config_dir: /etc/xp2p-policy
 xp2p_openwrt_policy_scp_extra_args:
   - -O
   - -o
   - StrictHostKeyChecking=accept-new
+xp2p_openwrt_policy_rollback_soft_delay_seconds: 3600

@@ -1,0 +1,72 @@
+#!/bin/sh
+set -eu
+lib=${POLICY_LIB:-$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)}
+[ "$#" = 2 ] || { echo "usage: $0 once|run CONFIG" >&2; exit 2; }
+config=$2
+if [ "$1" = run ]; then
+    while :; do
+        "$0" once "$config" || logger -t xp2p-policy 'cycle failed; inspect runtime health state'
+        sleep "$(jq -r '.interval_seconds' "$config")"
+    done
+fi
+[ "$1" = once ] || exit 2
+marker=$(jq -r '.rollback_marker // empty' "$config")
+if [ -n "$marker" ] && [ -f "$marker" ] && [ "${POLICY_APPLY_CHECK:-0}" != 1 ]; then exit 0; fi
+umask 077
+instance=$(jq -er '.id' "$config")
+case "$instance" in ''|*[!A-Za-z0-9_.-]*) exit 2 ;; esac
+state_dir=${POLICY_STATE_DIR:-/var/lib/xp2p-policy/$instance}
+mkdir -p "$state_dir"
+lock="$state_dir/lock"
+if ! mkdir "$lock" 2>/dev/null; then
+    if [ ! -f "$lock/pid" ]; then sleep 1; fi
+    if [ -f "$lock/pid" ] && kill -0 "$(cat "$lock/pid")" 2>/dev/null; then exit 0; fi
+    rm -f "$lock/pid"
+    rmdir "$lock" 2>/dev/null || exit 0
+    mkdir "$lock" 2>/dev/null || exit 0
+fi
+printf '%s\n' "$$" > "$lock/pid"
+work=$(mktemp -d "$state_dir/cycle.XXXXXX")
+trap 'rm -rf "$work"; rm -f "$lock/pid"; rmdir "$lock"' EXIT
+trap 'exit 1' HUP INT TERM
+publisher=${POLICY_PUBLISHER:-/usr/libexec/openwrt-route-control-runtime}
+control=${POLICY_INTERCEPT_CONTROL:-/usr/libexec/openwrt-intercept-control}
+client_service=${POLICY_CLIENT_SERVICE:-/etc/init.d/xp2p-client}
+routing=$(jq -r '.routing_file' "$config")
+live=$(jq -r '.live_file' "$config")
+routing_before=$(sha256sum "$routing" | awk '{print $1}')
+jq --argjson plan "$(cat "$config")" '
+  .rules as $rules | reduce $plan.policies[] as $policy ({};
+    .[$policy.id] = ([$rules[] | select(.ruleTag as $tag | $policy.rule_tags | index($tag)) | .outboundTag] | unique |
+      if length == 1 then .[0] else null end))' "$routing" > "$work/active.json"
+. "$lib/probes.sh"
+. "$lib/publication.sh"
+measure_transports
+if [ -f "$state_dir/state.json" ]; then
+    cp "$state_dir/state.json" "$work/old.json"
+else
+    "$control" status "$config" | jq '{intercept: {enabled: .enabled, failures: 0, recoveries: 0}}' > "$work/old.json"
+fi
+tun=$(jq -r '.intercept.interface' "$config")
+tun_alive=false
+ip -4 address show dev "$tun" 2>/dev/null | grep -q 'inet ' && tun_alive=true
+jq -n --slurpfile plan "$config" --slurpfile state "$work/old.json" \
+    --slurpfile health "$work/health.json" --slurpfile active "$work/active.json" --argjson tun "$tun_alive" \
+    '{plan:$plan[0],state:$state[0],health:$health[0],active:$active[0],tun_alive:$tun}' |
+    jq -f "$lib/decide.jq" > "$work/decision.json"
+publication_ok=true
+if ! publish_policy_decisions; then
+    publication_ok=false
+    logger -t xp2p-policy 'scoped publication failed; keeping observed policy selections'
+fi
+# Publication may restart the client. Recheck TUN readiness before re-enabling.
+if ! ip -4 address show dev "$tun" 2>/dev/null | grep -q 'inet '; then
+    jq '.intercept.enabled=false | .intercept.healthy=false' "$work/decision.json" > "$work/recheck"
+    mv "$work/recheck" "$work/decision.json"
+fi
+mode=$(jq -r 'if .intercept.enabled then "enable" else "disable" end' "$work/decision.json")
+"$control" "$mode" "$config"
+jq --argjson publication_ok "$publication_ok" --slurpfile health "$work/health.json" \
+    '.policies |= with_entries(.value.active = (if $publication_ok then .value.desired else .value.active end)) |
+     . + {health: $health[0], publication_ok: $publication_ok}' "$work/decision.json" > "$state_dir/state.new"
+mv "$state_dir/state.new" "$state_dir/state.json"

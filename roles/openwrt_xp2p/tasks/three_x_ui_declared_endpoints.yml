@@ -1,0 +1,28 @@
+---
+- name: Select declared OpenWrt xp2p endpoint model files
+  ansible.builtin.assert:
+    that:
+      - openwrt_xp2p_declared_endpoint_model_files is defined
+      - openwrt_xp2p_declared_endpoint_model_files is sequence
+      - openwrt_xp2p_declared_endpoint_model_files is not string
+      - openwrt_xp2p_declared_endpoint_model_files | length > 0
+    fail_msg: "Set openwrt_xp2p_declared_endpoint_model_files to explicit model files before endpoint aggregation."
+
+- name: Build declared OpenWrt xp2p endpoint intents
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_endpoint_intents
+    apply:
+      no_log: true
+  vars:
+    xp2p_client_endpoint_intent_model_files: "{{ openwrt_xp2p_declared_endpoint_model_files }}"
+    xp2p_client_endpoint_intent_node_id: "{{ inventory_hostname }}"
+
+- name: Publish declared OpenWrt xp2p endpoint intents
+  ansible.builtin.set_fact:
+    openwrt_xp2p_declared_endpoint_intents: "{{ resolved_xp2p_client_endpoints }}"
+  no_log: true
+
+- name: Build declared OpenWrt xp2p endpoint tags
+  ansible.builtin.set_fact:
+    openwrt_xp2p_declared_endpoint_tags: >-
+      {{ openwrt_xp2p_declared_endpoint_intents | ansible_common.core.xp2p_client_endpoint_tags }}

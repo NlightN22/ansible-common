@@ -1,0 +1,11 @@
+[Unit]
+Description={{ item.description }}
+
+[Timer]
+OnCalendar={{ item.calendar }}
+RandomizedDelaySec={{ item.randomized_delay | default(0) }}
+Persistent=true
+Unit={{ item.name }}.service
+
+[Install]
+WantedBy=timers.target

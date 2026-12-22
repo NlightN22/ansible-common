@@ -209,3 +209,12 @@
 - name: Run XP2P client healthcheck
   ansible.builtin.include_role:
     name: ansible_common.core.xp2p_client_healthcheck
+
+- name: Reconcile modeled OpenWrt DNS forwarding
+  ansible.builtin.include_tasks: dns_forward.yml
+  vars:
+    xp2p_client_dns_forwards: "{{ resolved_xp2p_network.current_member.dns_forwards }}"
+    xp2p_client_dns_forward_operation: apply
+  when:
+    - xp2p_member_platform == 'openwrt'
+    - resolved_xp2p_network.current_member.dns_forwards | default([]) | length > 0

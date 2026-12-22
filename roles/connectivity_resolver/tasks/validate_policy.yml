@@ -1,0 +1,8 @@
+---
+- name: Validate public fallback policy shape
+  ansible.builtin.assert:
+    that:
+      - management_resolver_defaults.candidate_order is sequence
+      - "'public' in management_resolver_defaults.candidate_order"
+      - management_resolver_defaults.public_fallback.require_explicit_allow | default(true) | bool
+    fail_msg: Public fallback must stay explicit and policy-driven.

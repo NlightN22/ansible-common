@@ -1,0 +1,78 @@
+---
+- name: Validate explicit obsolete artifact declarations
+  ansible.builtin.assert:
+    that:
+      - item is match('^/usr/local/sbin/[A-Za-z0-9_.-]+$')
+    fail_msg: "Obsolete script paths must be explicit files under /usr/local/sbin."
+  loop: "{{ openwrt_reconcile_policy.absent_files | default([]) }}"
+
+- name: Remove only model-declared obsolete script files
+  ansible.builtin.raw: |
+    set -eu
+    path={{ item | quote }}
+    if [ -f "$path" ]; then
+      rm "$path"
+      echo changed=true
+    else
+      echo changed=false
+    fi
+  register: openwrt_reconcile_obsolete_file
+  changed_when: "'changed=true' in openwrt_reconcile_obsolete_file.stdout"
+  loop: "{{ openwrt_reconcile_policy.absent_files | default([]) }}"
+
+- name: Remove explicitly retired firewall zones and their forwarding entries
+  ansible.builtin.raw: |
+    set -eu
+    zone={{ item | quote }}
+    if ip link show "$zone" >/dev/null 2>&1; then
+      echo "Refusing to remove active zone interface $zone" >&2
+      exit 1
+    fi
+    changed=false
+    for section in $(uci show firewall | sed -n 's/^\([^=]*\)=forwarding$/\1/p' | awk '{a[NR]=$0} END {for(i=NR;i>0;i--) print a[i]}'); do
+      src="$(uci -q get "$section.src" || true)"
+      dest="$(uci -q get "$section.dest" || true)"
+      if [ "$src" = "$zone" ] || [ "$dest" = "$zone" ]; then
+        uci delete "$section"
+        changed=true
+      fi
+    done
+    for section in $(uci show firewall | sed -n 's/^\([^=]*\)=zone$/\1/p' | awk '{a[NR]=$0} END {for(i=NR;i>0;i--) print a[i]}'); do
+      [ "$(uci -q get "$section.name" || true)" = "$zone" ] || continue
+      uci delete "$section"
+      changed=true
+    done
+    if [ "$changed" = true ]; then
+      uci commit firewall
+      /etc/init.d/firewall reload
+    fi
+    echo "changed=$changed"
+  register: openwrt_reconcile_retired_zone
+  changed_when: "'changed=true' in openwrt_reconcile_retired_zone.stdout"
+  loop: "{{ openwrt_reconcile_policy.absent_firewall_zones | default([]) }}"
+
+- name: Validate explicitly retired inactive services
+  ansible.builtin.assert:
+    that:
+      - item is match('^[A-Za-z0-9_-]+$')
+  loop: "{{ openwrt_reconcile_policy.retired_services | default([]) }}"
+
+- name: Remove model-declared inactive service artifacts after external backup
+  ansible.builtin.raw: |
+    set -eu
+    name={{ item | quote }}
+    service="/etc/init.d/$name"
+    if [ -x "$service" ]; then
+      if "$service" enabled >/dev/null 2>&1 || "$service" running >/dev/null 2>&1; then
+        echo "Refusing to retire active service $name" >&2
+        exit 1
+      fi
+    fi
+    changed=false
+    for path in "$service" "/usr/local/sbin/$name"; do
+      if [ -f "$path" ]; then rm "$path"; changed=true; fi
+    done
+    echo "changed=$changed"
+  register: openwrt_reconcile_retired_service
+  changed_when: "'changed=true' in openwrt_reconcile_retired_service.stdout"
+  loop: "{{ openwrt_reconcile_policy.retired_services | default([]) }}"

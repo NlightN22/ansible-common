@@ -8,7 +8,7 @@ three_x_ui_hub_image: ghcr.io/mhsanaei/3x-ui:2.8.11
 three_x_ui_hub_xp2pdiag_image: oncharterliz/xp2pdiag:latest
 three_x_ui_hub_re_filter_dat_enabled: true
 three_x_ui_hub_re_filter_dat_path: "{{ three_x_ui_hub_project_dir }}/re-filter.dat"
-three_x_ui_hub_web_base_path: /kqrZAojwJOB1cNM0Vw/
+three_x_ui_hub_web_base_path: /
 three_x_ui_hub_panel_scheme: https
 three_x_ui_hub_panel_host: "{{ inventory_hostname }}"
 three_x_ui_hub_panel_port: 36588
@@ -63,3 +63,5 @@ three_x_ui_hub_star_models: []
 three_x_ui_hub_star_model_files: []
 three_x_ui_hub_management_model:
   management_overrides: {}
+three_x_ui_hub_xp2pdiag_service_name: xp2pdiag
+three_x_ui_hub_xp2pdiag_container_name: xp2pdiag

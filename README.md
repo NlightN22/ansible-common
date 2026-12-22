@@ -78,3 +78,7 @@ Use reusable playbooks from wrapper playbooks in the consuming project:
 ## Data Boundary
 
 Do not add inventories, vault files, SSH keys, real hostnames, real IP addresses, internal domains, customer names, or environment-specific topology files to this collection. Those belong in the consuming Ansible projects.
+
+OpenWrt LAN interception, independent XP2P policy failover, native DNS forwards,
+TUN route recovery, panel bootstrap/API tooling, and consumer wrapper contracts
+are documented in [OpenWrt/XP2P workflow ownership](docs/openwrt-xp2p-workflows.md).

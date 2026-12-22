@@ -1,0 +1,14 @@
+[Unit]
+Description={{ item.description }}
+{% if item.required_mount | default('') %}
+ConditionPathIsMountPoint={{ item.required_mount }}
+{% endif %}
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+WorkingDirectory={{ item.project_dir }}
+ExecStart={{ item.command }}
+UMask=0077
+TimeoutStartSec={{ item.timeout | default('90min') }}

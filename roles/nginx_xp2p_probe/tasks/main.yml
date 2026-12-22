@@ -1,0 +1,60 @@
+---
+- name: Validate XP2P probe settings
+  ansible.builtin.assert:
+    that:
+      - nginx_xp2p_probe_server_config_path | length > 0
+      - nginx_xp2p_probe_path is match('^/[A-Za-z0-9/_-]+$')
+      - nginx_xp2p_probe_allowed_source_ips | length > 0
+    fail_msg: "The nginx XP2P probe requires an enabled endpoint and an allowlist."
+  when: nginx_xp2p_probe_enabled | bool
+
+- name: Install XP2P probe rate-limit zone
+  ansible.builtin.copy:
+    dest: /etc/nginx/conf.d/infra-xp2p-probe.conf
+    owner: root
+    group: root
+    mode: "0644"
+    content: |
+      limit_req_zone $binary_remote_addr zone={{ nginx_xp2p_probe_rate_limit_zone }}:{{ nginx_xp2p_probe_rate_limit_zone_size }} rate={{ nginx_xp2p_probe_rate_limit }};
+      map $remote_addr $infra_xp2p_probe_allowed {
+          default 0;
+          {% for source_ip in nginx_xp2p_probe_allowed_source_ips %}
+          {{ source_ip }} 1;
+          {% endfor %}
+      }
+  notify: Validate and reload nginx
+  when: nginx_xp2p_probe_enabled | bool
+
+- name: Remove XP2P probe rate-limit zone when disabled
+  ansible.builtin.file:
+    path: /etc/nginx/conf.d/infra-xp2p-probe.conf
+    state: absent
+  notify: Validate and reload nginx
+  when: not (nginx_xp2p_probe_enabled | bool)
+
+- name: Add protected XP2P probe location to nginx server
+  ansible.builtin.blockinfile:
+    path: "{{ nginx_xp2p_probe_server_config_path }}"
+    marker: "    # {mark} ANSIBLE MANAGED XP2P PROBE"
+    insertbefore: "{{ nginx_xp2p_probe_insertbefore }}"
+    block: |
+      location = {{ nginx_xp2p_probe_path }} {
+          if ($infra_xp2p_probe_allowed = 0) {
+              return 403;
+          }
+
+          limit_req zone={{ nginx_xp2p_probe_rate_limit_zone }} burst={{ nginx_xp2p_probe_rate_burst }} nodelay;
+          default_type text/plain;
+          add_header Cache-Control "no-store" always;
+          return 200 "$remote_addr\n";
+      }
+  notify: Validate and reload nginx
+  when: nginx_xp2p_probe_enabled | bool
+
+- name: Remove disabled XP2P probe location
+  ansible.builtin.blockinfile:
+    path: "{{ nginx_xp2p_probe_server_config_path }}"
+    marker: "    # {mark} ANSIBLE MANAGED XP2P PROBE"
+    state: absent
+  notify: Validate and reload nginx
+  when: not (nginx_xp2p_probe_enabled | bool)

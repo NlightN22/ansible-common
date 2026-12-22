@@ -1,0 +1,125 @@
+---
+- name: Audit generic and model-owned transport failover artifacts
+  ansible.builtin.raw: |
+    set +e
+    generic_script='/usr/local/sbin/openwrt-transport-failover'
+    generic_service='/etc/init.d/openwrt-transport-failover'
+    legacy_script='/usr/local/sbin/xp2pc-lan-intercept-failover'
+    legacy_service='/etc/init.d/xp2pc-lan-intercept-failover'
+    [ -x "$generic_script" ] && echo GENERIC_SCRIPT=active || echo GENERIC_SCRIPT=missing
+    [ -x "$generic_service" ] && echo GENERIC_SERVICE=present || echo GENERIC_SERVICE=missing
+    [ -x "$generic_service" ] && "$generic_service" enabled >/dev/null 2>&1 && echo GENERIC_SERVICE_ENABLED=true || echo GENERIC_SERVICE_ENABLED=false
+    [ -x "$generic_service" ] && "$generic_service" running >/dev/null 2>&1 && echo GENERIC_SERVICE_RUNNING=true || echo GENERIC_SERVICE_RUNNING=false
+    [ -e "$legacy_script" ] && echo LEGACY_SCRIPT=present || echo LEGACY_SCRIPT=absent
+    [ -e "$legacy_service" ] && echo LEGACY_SERVICE=present || echo LEGACY_SERVICE=absent
+    [ -x "$legacy_service" ] && "$legacy_service" enabled >/dev/null 2>&1 && echo LEGACY_SERVICE_ENABLED=true || echo LEGACY_SERVICE_ENABLED=false
+    for path in $(find /etc/init.d -maxdepth 1 -type f -iname '*failover*' 2>/dev/null); do
+      name="$(basename "$path")"
+      echo "FAILOVER_INIT=$name"
+      "$path" enabled >/dev/null 2>&1 && echo "DISCOVERED_SERVICE_ENABLED=$name=true" || echo "DISCOVERED_SERVICE_ENABLED=$name=false"
+      "$path" running >/dev/null 2>&1 && echo "DISCOVERED_SERVICE_RUNNING=$name=true" || echo "DISCOVERED_SERVICE_RUNNING=$name=false"
+    done
+    for path in $(find /usr/local/sbin -maxdepth 1 -type f -iname '*failover*' 2>/dev/null); do echo "FAILOVER_SCRIPT=$(basename "$path")"; done
+    for path in $(find /etc/xp2p/config-client -maxdepth 1 -type f \( -name '*failover*' -o -name '*.transport-failover*' \) 2>/dev/null); do echo "FAILOVER_STATE=$(basename "$path")"; done
+    for path in $(find /etc/xp2p/config-client -maxdepth 1 -type d -name '*.transport-failover.lock' 2>/dev/null); do echo "FAILOVER_LOCK=$(basename "$path")"; done
+    for path in /etc/rc.d/S* /etc/rc.d/K*; do
+      [ -L "$path" ] || continue
+      target="$(readlink "$path" 2>/dev/null || true)"
+      [ -e "$path" ] || echo "ORPHAN_INIT=$(basename "$path"):$target"
+    done
+    uci -q show network | grep -E 'failover|intercept|endpoint_route' | sed 's/^/FAILOVER_UCI=/' || true
+    uci -q show network | grep -E 'failover|intercept|endpoint_route' | sed -n 's/^network\.\([^.=]*\).*$/FAILOVER_UCI_SECTION=\1/p' | sort -u
+    {% for name in (['openwrt-transport-failover'] + (openwrt_health_expected_wireguard_failover_artifacts | map(attribute='instance') | list)) %}
+    name='{{ name }}'
+    path="/etc/init.d/$name"
+    [ -x "$path" ] && "$path" enabled >/dev/null 2>&1 && echo "FAILOVER_SERVICE_ENABLED=$name=true" || echo "FAILOVER_SERVICE_ENABLED=$name=false"
+    [ -x "$path" ] && "$path" running >/dev/null 2>&1 && echo "FAILOVER_SERVICE_RUNNING=$name=true" || echo "FAILOVER_SERVICE_RUNNING=$name=false"
+    {% endfor %}
+    for path in $(find /etc/init.d -maxdepth 1 -type f -iname '*failover*' 2>/dev/null); do
+      name="$(basename "$path")"
+      case "$name" in
+        {{ (['openwrt-transport-failover'] + (openwrt_health_expected_wireguard_failover_artifacts | map(attribute='instance') | list)) | join('|') }}) ;;
+        *) echo "UNEXPECTED_FAILOVER_INIT=$name" ;;
+      esac
+    done
+    for path in $(find /usr/local/sbin -maxdepth 1 -type f -iname '*failover*' 2>/dev/null); do
+      name="$(basename "$path")"
+      case "$name" in
+        {{ (['openwrt-transport-failover'] + (openwrt_health_expected_wireguard_failover_artifacts | map(attribute='instance') | list)) | join('|') }}) ;;
+        *) echo "UNEXPECTED_FAILOVER_SCRIPT=$name" ;;
+      esac
+    done
+    for path in $(find /etc/xp2p/config-client -maxdepth 1 -type f \( -name '*failover*' -o -name '*.transport-failover*' \) 2>/dev/null); do
+      name="$(basename "$path")"
+      case "$name" in
+        .transport-failover-state|routing.rules.after-xp2p-managed.json.failover-base) ;;
+        *) echo "UNEXPECTED_FAILOVER_STATE=$name" ;;
+      esac
+    done
+    for path in $(find /etc/xp2p/config-client -maxdepth 1 -type d -name '*.transport-failover.lock' 2>/dev/null); do
+      echo "UNEXPECTED_FAILOVER_LOCK=$(basename "$path")"
+    done
+    for path in /etc/rc.d/S* /etc/rc.d/K*; do
+      [ -L "$path" ] || continue
+      target="$(readlink "$path" 2>/dev/null || true)"
+      [ -e "$path" ] || echo "UNEXPECTED_ORPHAN_INIT=$(basename "$path"):$target"
+    done
+  register: openwrt_failover_artifact_audit
+  changed_when: false
+
+- name: Report failover artifact ownership audit
+  ansible.builtin.debug:
+    msg:
+      host: "{{ inventory_hostname }}"
+      artifact_audit: "{{ openwrt_failover_artifact_audit.stdout_lines }}"
+
+- name: Validate model-owned transport failover artifacts
+  ansible.builtin.assert:
+    that:
+      - "'GENERIC_SCRIPT=active' in openwrt_failover_artifact_audit.stdout_lines"
+      - "'GENERIC_SERVICE=present' in openwrt_failover_artifact_audit.stdout_lines"
+      - "'GENERIC_SERVICE_ENABLED=true' in openwrt_failover_artifact_audit.stdout_lines"
+      - "'GENERIC_SERVICE_RUNNING=true' in openwrt_failover_artifact_audit.stdout_lines"
+      - "'LEGACY_SCRIPT=absent' in openwrt_failover_artifact_audit.stdout_lines"
+      - "'LEGACY_SERVICE=absent' in openwrt_failover_artifact_audit.stdout_lines"
+      - "'LEGACY_SERVICE_ENABLED=false' in openwrt_failover_artifact_audit.stdout_lines"
+      - openwrt_failover_artifact_audit.stdout_lines | select('match', '^UNEXPECTED_') | list | length == 0
+      - >-
+        (openwrt_failover_artifact_audit.stdout_lines | select('match', '^FAILOVER_INIT=')
+         | map('regex_replace', '^FAILOVER_INIT=', '') | list)
+        | difference(['openwrt-transport-failover'] + (openwrt_health_expected_wireguard_failover_artifacts | map(attribute='instance') | list))
+        | length == 0
+      - >-
+        (openwrt_failover_artifact_audit.stdout_lines | select('match', '^FAILOVER_SCRIPT=')
+         | map('regex_replace', '^FAILOVER_SCRIPT=', '') | list)
+        | difference(['openwrt-transport-failover'] + (openwrt_health_expected_wireguard_failover_artifacts | map(attribute='instance') | list))
+        | length == 0
+      - >-
+        (openwrt_failover_artifact_audit.stdout_lines | select('match', '^FAILOVER_UCI_SECTION=')
+         | map('regex_replace', '^FAILOVER_UCI_SECTION=', '') | list)
+        | difference(
+            [
+              openwrt_health_router_document.openwrt_router.dataplane.intercept.rule_section,
+              openwrt_health_router_document.openwrt_router.dataplane.intercept.route_section
+            ]
+            + openwrt_health_expected_wireguard_route_sections
+          )
+        | length == 0
+      - >-
+        (
+          [
+            openwrt_health_router_document.openwrt_router.dataplane.intercept.rule_section,
+            openwrt_health_router_document.openwrt_router.dataplane.intercept.route_section
+          ]
+          + (openwrt_health_expected_wireguard_failover_artifacts | map(attribute='route_section') | list)
+        )
+        | difference(
+            openwrt_failover_artifact_audit.stdout_lines | select('match', '^FAILOVER_UCI_SECTION=')
+            | map('regex_replace', '^FAILOVER_UCI_SECTION=', '') | list
+          )
+        | length == 0
+      - openwrt_failover_artifact_audit.stdout_lines | select('match', '^FAILOVER_SERVICE_ENABLED=.*=false$') | list | length == 0
+      - openwrt_failover_artifact_audit.stdout_lines | select('match', '^FAILOVER_SERVICE_RUNNING=.*=false$') | list | length == 0
+    fail_msg: >-
+      Failover artifact drift on {{ inventory_hostname }}:
+      {{ openwrt_failover_artifact_audit.stdout_lines | join(', ') }}

@@ -26,6 +26,28 @@
   register: xp2p_openwrt_policy_observed_outbounds
   changed_when: false
 
+- name: Observe actual TUN inbound sniffing without editing generated live state
+  ansible.builtin.raw: |
+    if [ -f /etc/xp2p/.state/live/config-client/xray.json ]; then
+      jq -Mc '[.inbounds[]? | select(.tag == "tun-in") | {tag, sniffing}]' /etc/xp2p/.state/live/config-client/xray.json
+    else printf '[]\n'; fi
+  register: xp2p_openwrt_policy_observed_sniffing
+  changed_when: false
+
+- name: Require explicit HTTP TLS QUIC route-only sniffing when requested
+  ansible.builtin.assert:
+    that:
+      - >-
+        xp2p_openwrt_policy_observed_sniffing.stdout | from_json
+        | selectattr('sniffing', 'mapping') | selectattr('sniffing.enabled', 'equalto', true)
+        | selectattr('sniffing.routeOnly', 'equalto', true)
+        | selectattr('sniffing.destOverride', 'equalto', ['http', 'tls', 'quic']) | list | length == 1
+    fail_msg: >-
+      tun-in does not expose the required sniffing configuration. XP2P 0.3.5
+      has no Desired sniffing setting; update XP2P support rather than patching
+      its generated live JSON or appending a duplicate tun-in.
+  when: xp2p_openwrt_policy_sniffing_required | bool
+
 - name: Preserve unowned appended XP2P outbounds
   ansible.builtin.set_fact:
     xp2p_openwrt_policy_desired_outbounds:

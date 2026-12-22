@@ -1,0 +1,110 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+
+- name: Collect read-only OpenWrt firewall state
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Load the canonical OpenWrt firewall model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+        name: openwrt_firewall_router_document
+
+    - name: Read firewall configuration and runtime ownership evidence
+      ansible.builtin.raw: |
+        set +e
+        echo '### host'
+        cat /proc/sys/kernel/hostname
+        echo '### fw4_check'
+        fw4 check 2>&1
+        echo "FW4_CHECK_RC=$?"
+        echo '### uci_firewall'
+        uci -q show firewall 2>&1
+        echo '### uci_section_names'
+        uci -q show firewall | awk -F= 'NF == 2 && substr($1,1,9) == "firewall." && index(substr($1,10), ".") == 0 { print substr($1,10) }' | sort -u
+        uci -q show firewall | awk -F= 'NF == 2 && substr($1,1,9) == "firewall." && index(substr($1,10), ".") == 0 { count++ } END { print "UCI_SECTION_COUNT=" count+0 }'
+        echo '### nft_tables'
+        nft -a list tables 2>&1
+        echo '### nft_chain_hooks'
+        nft -a list ruleset 2>/dev/null | awk '
+          /^table / { table=$0 }
+          /hook (input|output|forward|prerouting|postrouting)/ { print table " | " $0 }
+        '
+        echo '### nft_comment_count'
+        nft -a list ruleset 2>/dev/null | awk 'index($0, "comment") > 0 { count++ } END { print "NFT_COMMENT_COUNT=" count+0 }'
+        echo '### nft_custom_comments'
+        nft -a list ruleset 2>/dev/null | grep -E 'comment "[^\"]+"' || true
+        echo '### nftables_package_fragments'
+        find /usr/share/nftables.d /etc/nftables.d -type f 2>/dev/null | sort
+        echo '### firewall_include_sources'
+        uci -q show firewall | sed -n "/=include$/,/^[^.]/{p;}" 2>/dev/null || true
+      register: openwrt_firewall_audit_snapshot
+      changed_when: false
+
+    - name: Preview model-declared forwarding guard drift
+      ansible.builtin.raw: |
+        set -eu
+        {% for guard in openwrt_firewall_router_document.openwrt_router.dataplane.firewall_guards | default([]) %}
+        include_path='{{ guard.fragment_path }}'
+        include_name='{{ guard.include_section }}'
+        expected_rule='ip saddr {{ guard.source_ipv4 }} ip daddr != @{{ guard.destination_exempt_set }} counter reject'
+        forward_chain="$(nft -a list chain inet fw4 forward)"
+        guard_line="$(printf '%s\n' "$forward_chain" | grep -n -F "ip saddr {{ guard.source_ipv4 }} ip daddr != @{{ guard.destination_exempt_set }}" | grep -F 'comment "{{ guard.nft_comment }}"' | head -n1 | cut -d: -f1)"
+        established_line="$(printf '%s\n' "$forward_chain" | grep -n -F 'ct state established,related accept' | head -n1 | cut -d: -f1)"
+        if [ "$(uci -q get "firewall.${include_name}" 2>/dev/null || true)" = include ] &&
+           [ "$(uci -q get "firewall.${include_name}.enabled" 2>/dev/null || true)" = 1 ] &&
+           [ "$(uci -q get "firewall.${include_name}.type" 2>/dev/null || true)" = nftables ] &&
+           [ "$(uci -q get "firewall.${include_name}.position" 2>/dev/null || true)" = chain-pre ] &&
+           [ "$(uci -q get "firewall.${include_name}.chain" 2>/dev/null || true)" = forward ] &&
+           [ "$(uci -q get "firewall.${include_name}.path" 2>/dev/null || true)" = "$include_path" ] &&
+           [ -f "$include_path" ] && grep -F "$expected_rule" "$include_path" >/dev/null &&
+           [ -n "$guard_line" ] && [ -n "$established_line" ] && [ "$guard_line" -lt "$established_line" ]; then
+          echo "GUARD_IN_SYNC id={{ guard.id }}"
+        else
+          echo "GUARD_DRIFT id={{ guard.id }} expected_include=$include_name expected_path=$include_path expected_rule=$expected_rule"
+        fi
+        {% endfor %}
+      register: openwrt_firewall_guard_drift_preview
+      changed_when: false
+      when: openwrt_firewall_router_document.openwrt_router.dataplane.firewall_guards | default([]) | length > 0
+
+    - name: Report model-declared forwarding guard drift preview
+      ansible.builtin.debug:
+        var: openwrt_firewall_guard_drift_preview.stdout_lines
+      when: openwrt_firewall_router_document.openwrt_router.dataplane.firewall_guards | default([]) | length > 0
+
+    - name: Ensure local firewall audit log directory exists
+      ansible.builtin.file:
+        path: "{{ infrastructure_project_dir }}/logs/openwrt-drift-audit"
+        state: directory
+        mode: "0700"
+      delegate_to: localhost
+      become: false
+
+    - name: Set local firewall audit evidence path
+      ansible.builtin.set_fact:
+        openwrt_firewall_audit_evidence_file: "{{ infrastructure_project_dir }}/logs/openwrt-drift-audit/firewall-{{ inventory_hostname }}-{{ lookup('pipe', 'date -u +%Y%m%dT%H%M%SZ') }}.txt"
+
+    - name: Save raw read-only firewall evidence on the control node
+      ansible.builtin.copy:
+        content: "{{ openwrt_firewall_audit_snapshot.stdout }}"
+        dest: "{{ openwrt_firewall_audit_evidence_file }}"
+        mode: "0600"
+      delegate_to: localhost
+      become: false
+
+    - name: Report firewall audit snapshot summary
+      ansible.builtin.debug:
+        msg:
+          host: "{{ inventory_hostname }}"
+          fw4_check: "{{ openwrt_firewall_audit_snapshot.stdout | regex_search('(?m)^FW4_CHECK_RC=.*$') | default('missing') }}"
+          uci_section_count: "{{ openwrt_firewall_audit_snapshot.stdout_lines | select('match', '^UCI_SECTION_COUNT=') | first | default('UCI_SECTION_COUNT=unknown') }}"
+          nft_tables: "{{ openwrt_firewall_audit_snapshot.stdout | regex_findall('(?m)^table [^\\n]+') }}"
+          nft_hook_chains: "{{ openwrt_firewall_audit_snapshot.stdout_lines | select('search', 'hook (input|output|forward|prerouting|postrouting)') | list }}"
+          nft_comment_count: "{{ openwrt_firewall_audit_snapshot.stdout_lines | select('match', '^NFT_COMMENT_COUNT=') | first | default('NFT_COMMENT_COUNT=unknown') }}"
+          package_generated_nft_files: "{{ openwrt_firewall_audit_snapshot.stdout_lines | select('search', '/usr/share/nftables.d/') | list }}"
+          evidence_file: "{{ openwrt_firewall_audit_evidence_file }}"

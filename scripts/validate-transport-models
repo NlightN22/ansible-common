@@ -1,0 +1,381 @@
+#!/usr/bin/env python3
+"""Validate the declared transport, uplink, and OpenWrt model graph."""
+
+from __future__ import annotations
+
+import argparse
+import sys
+from ipaddress import ip_address
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+SUPPORTED_TRANSPORT_TYPES = {"xp2p", "xp2p_xray", "wireguard", "wan_direct"}
+SUPPORTED_UPLINK_TYPES = {"pppoe", "ethernet", "lte"}
+REQUIRED_ROUTER_KEYS = {"id", "site", "uplinks", "transports", "dataplane"}
+
+
+class ModelError(Exception):
+    """Raised when the declared model graph is unsafe or incomplete."""
+
+
+def load_model(path: Path, root_key: str) -> dict[str, Any]:
+    with path.open(encoding="utf-8") as stream:
+        document = yaml.safe_load(stream) or {}
+    value = document.get(root_key)
+    if not isinstance(value, dict):
+        raise ModelError(f"{path}: missing mapping {root_key}")
+    return value
+
+
+def validate_transport(path: Path, transport_ids: set[str]) -> None:
+    model = load_model(path, "transport")
+    transport_id = model.get("id")
+    if not isinstance(transport_id, str) or not transport_id:
+        raise ModelError(f"{path}: transport.id must be a non-empty string")
+    if transport_id in transport_ids:
+        raise ModelError(f"{path}: duplicate transport id {transport_id}")
+    transport_ids.add(transport_id)
+    if model.get("type") not in SUPPORTED_TRANSPORT_TYPES:
+        raise ModelError(f"{path}: unsupported transport type {model.get('type')!r}")
+    probes = model.get("probes")
+    if not isinstance(probes, list) or not probes:
+        raise ModelError(f"{path}: transport must declare at least one probe")
+    for probe in probes:
+        if not isinstance(probe, dict) or not probe.get("id") or not probe.get("type"):
+            raise ModelError(f"{path}: every probe needs id and type")
+        destinations = probe.get("destination_ipv4")
+        if "destination_ipv4" in probe:
+            if not isinstance(destinations, list) or not destinations:
+                raise ModelError(f"{path}: probe destination_ipv4 must be a non-empty list when declared")
+            for destination in destinations:
+                try:
+                    ip_address(destination)
+                except (ValueError, TypeError) as error:
+                    raise ModelError(f"{path}: probe destination_ipv4 contains invalid address {destination!r}") from error
+    probe_policy = model.get("probe_policy")
+    if not isinstance(probe_policy, dict):
+        raise ModelError(f"{path}: probe_policy is required")
+    if probe_policy is not None:
+        if not isinstance(probe_policy, dict):
+            raise ModelError(f"{path}: probe_policy must be a mapping")
+        required_successes = probe_policy.get("required_successes")
+        if not isinstance(required_successes, int) or required_successes <= 0:
+            raise ModelError(f"{path}: probe_policy.required_successes must be positive")
+        if required_successes > len(probes):
+            raise ModelError(f"{path}: probe quorum cannot exceed the number of probes")
+    transport_type = model["type"]
+    endpoint = model.get("endpoint", {})
+    dataplane = model.get("dataplane", {})
+    if transport_type in {"xp2p", "xp2p_xray", "wireguard"}:
+        if not isinstance(endpoint, dict) or not endpoint.get("host"):
+            raise ModelError(f"{path}: {transport_type} transport needs endpoint.host")
+        if transport_type in {"xp2p", "xp2p_xray"}:
+            if not isinstance(endpoint.get("address"), str):
+                raise ModelError(f"{path}: xp2p_xray transport needs endpoint.address")
+            try:
+                ip_address(endpoint["address"])
+            except ValueError as error:
+                raise ModelError(f"{path}: endpoint.address must be a valid IP address") from error
+        if not isinstance(endpoint.get("port", 0), int) or endpoint["port"] <= 0:
+            raise ModelError(f"{path}: {transport_type} endpoint.port must be positive")
+        if not isinstance(dataplane, dict) or not dataplane.get("interface"):
+            raise ModelError(f"{path}: {transport_type} transport needs dataplane.interface")
+    if transport_type in {"xp2p", "xp2p_xray"}:
+        if not isinstance(dataplane.get("socks_port"), int) or dataplane["socks_port"] <= 0:
+            raise ModelError(f"{path}: {transport_type} dataplane.socks_port must be positive")
+        if not dataplane.get("outbound_tag"):
+            raise ModelError(f"{path}: {transport_type} dataplane.outbound_tag is required")
+        if not isinstance(dataplane.get("independent_egress_probe"), bool):
+            raise ModelError(f"{path}: {transport_type} must declare independent_egress_probe explicitly")
+        socks_probes = [probe for probe in probes if probe.get("type") == "socks_http"]
+        if not socks_probes or not all(
+            bool(probe.get("expected_public_ip"))
+            or (type(probe.get("expected_status")) is int)
+            and 200 <= probe["expected_status"] <= 599
+            for probe in socks_probes
+        ):
+            raise ModelError(
+                f"{path}: {transport_type} socks_http probes need expected_public_ip "
+                "or an expected_status from 200 to 599"
+            )
+        if len(socks_probes) < 3:
+            raise ModelError(f"{path}: {transport_type} needs at least three independent egress probes")
+        if len({probe["url"] for probe in socks_probes}) != len(socks_probes):
+            raise ModelError(f"{path}: {transport_type} egress probe URLs must be unique")
+        if not isinstance(probe_policy, dict):
+            raise ModelError(f"{path}: {transport_type} must declare probe_policy")
+        if probe_policy["required_successes"] < 2:
+            raise ModelError(f"{path}: {transport_type} probe quorum must require at least two successes")
+    if transport_type == "wireguard":
+        if not any(probe.get("type") in {"wireguard_handshake", "wireguard_egress"} for probe in probes):
+            raise ModelError(f"{path}: wireguard needs handshake or egress probe")
+        if not endpoint.get("peer_public_key"):
+            raise ModelError(f"{path}: wireguard needs endpoint.peer_public_key")
+    if transport_type == "wan_direct":
+        if dataplane.get("interface_role") != "wan":
+            raise ModelError(f"{path}: wan_direct needs dataplane.interface_role=wan")
+        wan_probes = [probe for probe in probes if probe.get("type") == "wan_egress"]
+        if not wan_probes:
+            raise ModelError(f"{path}: wan_direct needs an explicit wan_egress probe")
+        if not all(probe.get("expected_country") for probe in wan_probes):
+            raise ModelError(f"{path}: wan_egress probes need expected_country")
+
+
+def validate_uplink(path: Path, profile_ids: set[str]) -> None:
+    model = load_model(path, "uplink_profile")
+    profile_id = model.get("id")
+    if not isinstance(profile_id, str) or not profile_id:
+        raise ModelError(f"{path}: uplink_profile.id must be a non-empty string")
+    if profile_id in profile_ids:
+        raise ModelError(f"{path}: duplicate uplink profile id {profile_id}")
+    profile_ids.add(profile_id)
+    if model.get("type") not in SUPPORTED_UPLINK_TYPES:
+        raise ModelError(f"{path}: unsupported uplink type {model.get('type')!r}")
+    if model.get("interface_role") != "wan":
+        raise ModelError(f"{path}: uplink profile must expose interface_role=wan")
+
+
+def validate_router(path: Path, transport_ids: set[str], profile_ids: set[str]) -> list[str]:
+    model = load_model(path, "openwrt_router")
+    missing = REQUIRED_ROUTER_KEYS - model.keys()
+    if missing:
+        raise ModelError(f"{path}: missing keys {sorted(missing)}")
+    uplinks = model["uplinks"]
+    if not isinstance(uplinks, list) or not uplinks:
+        raise ModelError(f"{path}: at least one uplink is required")
+    priorities: list[int] = []
+    active_uplinks = 0
+    for uplink in uplinks:
+        if not isinstance(uplink, dict):
+            raise ModelError(f"{path}: uplinks must contain mappings")
+        profile_id = uplink.get("profile_id")
+        if profile_id not in profile_ids:
+            raise ModelError(f"{path}: unknown uplink profile {profile_id!r}")
+        if not uplink.get("interface"):
+            raise ModelError(f"{path}: every uplink needs an interface")
+        if uplink.get("active", False):
+            active_uplinks += 1
+        priority = uplink.get("priority")
+        if not isinstance(priority, int) or priority <= 0:
+            raise ModelError(f"{path}: uplink priority must be a positive integer")
+        priorities.append(priority)
+    if len(priorities) != len(set(priorities)):
+        raise ModelError(f"{path}: uplink priorities must be unique")
+    if active_uplinks == 0:
+        raise ModelError(f"{path}: at least one uplink must have active=true")
+    transports = model["transports"]
+    if not isinstance(transports, dict) or not transports.get("preferred"):
+        raise ModelError(f"{path}: transports.preferred is required")
+    preferred = transports["preferred"]
+    fallbacks = transports.get("fallbacks", [])
+    if not isinstance(fallbacks, list):
+        raise ModelError(f"{path}: transports.fallbacks must be a list")
+    diagnostic = transports.get("diagnostic", [])
+    if not isinstance(diagnostic, list) or not all(isinstance(item, str) for item in diagnostic):
+        raise ModelError(f"{path}: transports.diagnostic must be an ordered list of transport IDs")
+    candidates = [preferred, *fallbacks]
+    if len(candidates) != len(set(candidates)):
+        raise ModelError(f"{path}: transport candidates must be unique and ordered")
+    for transport_id in candidates:
+        if transport_id not in transport_ids:
+            raise ModelError(f"{path}: unknown transport {transport_id!r}")
+    if set(diagnostic) & set(candidates):
+        raise ModelError(f"{path}: diagnostic transports must not be runtime candidates")
+    for transport_id in diagnostic:
+        if transport_id not in transport_ids:
+            raise ModelError(f"{path}: unknown diagnostic transport {transport_id!r}")
+    if not fallbacks:
+        raise ModelError(f"{path}: transports.fallbacks must include the terminal WAN transport")
+    if fallbacks[-1] != "wan_direct":
+        raise ModelError(f"{path}: the final transport fallback must be wan_direct")
+    if transports.get("fallback") is not None:
+        raise ModelError(f"{path}: use ordered transports.fallbacks instead of transports.fallback")
+    dataplane = model["dataplane"]
+    if not isinstance(dataplane.get("lan_intercept"), bool):
+        raise ModelError(f"{path}: dataplane.lan_intercept must be boolean")
+    intercept = dataplane.get("intercept")
+    if not isinstance(intercept, dict) or not intercept.get("interface"):
+        raise ModelError(f"{path}: dataplane.intercept.interface is required")
+    for key in ("fwmark", "table", "rule_section", "route_section"):
+        if not intercept.get(key):
+            raise ModelError(f"{path}: dataplane.intercept.{key} is required")
+    failover = intercept.get("failover")
+    if not isinstance(failover, dict) or not failover.get("enabled"):
+        raise ModelError(f"{path}: dataplane.intercept.failover.enabled is required")
+    for key in ("dead_after_failures", "restore_after_successes", "required_probe_successes"):
+        if not isinstance(failover.get(key), int) or failover[key] <= 0:
+            raise ModelError(f"{path}: dataplane.intercept.failover.{key} must be positive")
+    xp2p = dataplane.get("xp2p")
+    if not isinstance(xp2p, dict):
+        raise ModelError(f"{path}: dataplane.xp2p is required")
+    for key in ("remote_config_dir", "remote_dat_dir", "routing_template"):
+        if not xp2p.get(key):
+            raise ModelError(f"{path}: dataplane.xp2p.{key} is required")
+    if not isinstance(xp2p.get("socks_port"), int) or xp2p["socks_port"] <= 0:
+        raise ModelError(f"{path}: dataplane.xp2p.socks_port must be positive")
+    return candidates
+
+
+def validate_three_x_ui(
+    path: Path,
+    transport_ids: set[str],
+    transport_models: dict[str, dict[str, Any]],
+    router_chains: dict[str, list[str]],
+) -> set[str]:
+    model = load_model(path, "three_x_ui_star")
+    endpoint = model.get("endpoint")
+    if not isinstance(endpoint, dict) or not endpoint.get("host"):
+        raise ModelError(f"{path}: three_x_ui endpoint.host is required")
+    if not isinstance(endpoint.get("address"), str):
+        raise ModelError(f"{path}: three_x_ui endpoint.address is required")
+    try:
+        ip_address(endpoint["address"])
+    except ValueError as error:
+        raise ModelError(f"{path}: three_x_ui endpoint.address must be a valid IP address") from error
+    if not endpoint.get("sni"):
+        raise ModelError(f"{path}: three_x_ui endpoint.sni is required")
+    routing = model.get("openwrt_routing", {})
+    if not isinstance(routing, dict) or not routing:
+        return set()
+    client_hosts = [
+        client.get("host")
+        for client in model.get("clients", [])
+        if isinstance(client, dict) and isinstance(client.get("host"), str)
+    ]
+    candidates = routing.get("transport_candidates")
+    transport_id = routing.get("transport_id")
+    if candidates is not None and (
+        not isinstance(candidates, list)
+        or not candidates
+        or not all(isinstance(item, str) for item in candidates)
+    ):
+        raise ModelError(f"{path}: three_x_ui transport_candidates must be an ordered list of transport IDs")
+    if isinstance(candidates, list):
+        if candidates != list(dict.fromkeys(candidates)):
+            raise ModelError(f"{path}: three_x_ui transport_candidates must be unique and ordered")
+        if candidates[-1] != "wan_direct":
+            raise ModelError(f"{path}: three_x_ui transport_candidates must end with wan_direct")
+        if any(item not in transport_ids for item in candidates):
+            raise ModelError(f"{path}: three_x_ui references an unknown transport candidate")
+    if transport_id is not None and transport_id not in transport_ids:
+        raise ModelError(f"{path}: three_x_ui references an unknown transport_id {transport_id!r}")
+    for host in client_hosts:
+        canonical_chain = router_chains.get(host)
+        if canonical_chain is None:
+            continue
+        if isinstance(candidates, list) and candidates != canonical_chain:
+            raise ModelError(
+                f"{path}: transport_candidates for {host} disagree with "
+                f"openwrt_router.transports ({canonical_chain})"
+            )
+        if transport_id is not None and transport_id != canonical_chain[0]:
+            raise ModelError(
+                f"{path}: transport_id for {host} disagrees with "
+                f"openwrt_router.transports.preferred ({canonical_chain[0]})"
+            )
+    if not isinstance(candidates, list):
+        candidates = None
+    preferred = transport_models[candidates[0]] if candidates else None
+    preferred_tag = preferred.get("dataplane", {}).get("outbound_tag", "") if preferred else ""
+    for key in ("proxy_outbound_tag", "proxy_route_outbound_tag"):
+        if key in routing and routing[key] != preferred_tag:
+            raise ModelError(f"{path}: {key} disagrees with preferred transport {candidates[0]}")
+    for route in routing.get("proxy_routes", []):
+        if isinstance(route, dict) and str(route.get("service", "")).startswith("xp2p_failover_probe_"):
+            raise ModelError(
+                f"{path}: transport probe routes must be derived from transport.probes, "
+                "not declared in three_x_ui.openwrt_routing.proxy_routes"
+            )
+    if not routing.get("enabled", False):
+        return set()
+    if not client_hosts:
+        raise ModelError(f"{path}: enabled openwrt_routing needs at least one client host")
+    return set(client_hosts)
+
+
+def validate_wireguard_models(
+    root: Path,
+    transport_models: dict[str, dict[str, Any]],
+) -> None:
+    for path in sorted((root / "wireguard").glob("*.yml")):
+        model = load_model(path, "wireguard_site")
+        preferred = model.get("preferred_transport")
+        if not isinstance(preferred, dict):
+            raise ModelError(f"{path}: wireguard_site.preferred_transport must be a mapping")
+        transport_id = preferred.get("transport_id")
+        if not transport_id:
+            continue
+        if transport_id not in transport_models:
+            raise ModelError(f"{path}: preferred_transport.transport_id {transport_id!r} is not defined")
+        if transport_models[transport_id].get("type") not in {"xp2p", "xp2p_xray", "wireguard", "wan_direct"}:
+            raise ModelError(f"{path}: referenced transport {transport_id!r} has unsupported type")
+        extra_keys = set(preferred) - {"transport_id", "routed_cidrs", "route"}
+        if extra_keys:
+            raise ModelError(
+                f"{path}: preferred_transport duplicates transport definition fields: "
+                f"{sorted(extra_keys)}"
+            )
+
+
+def load_openwrt_inventory_scope(inventory_root: Path) -> set[str]:
+    groups_path = inventory_root / "groups" / "services.yml"
+    with groups_path.open(encoding="utf-8") as stream:
+        document = yaml.safe_load(stream) or {}
+    hosts = (((document.get("all") or {}).get("children") or {}).get("openwrt") or {}).get("hosts")
+    if not isinstance(hosts, dict):
+        raise ModelError(f"{groups_path}: openwrt group hosts are required")
+    return set(hosts)
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--model-root", type=Path, default=Path("inventory/prod/models"))
+    parser.add_argument("--inventory-root", type=Path, default=Path("inventory/prod"))
+    args = parser.parse_args()
+    root = args.model_root
+    try:
+        openwrt_inventory_hosts = load_openwrt_inventory_scope(args.inventory_root)
+        transport_ids: set[str] = set()
+        transport_models: dict[str, dict[str, Any]] = {}
+        for path in sorted((root / "transports").glob("*.yml")):
+            validate_transport(path, transport_ids)
+            transport_models[load_model(path, "transport")["id"]] = load_model(path, "transport")
+        validate_wireguard_models(root, transport_models)
+        profile_ids: set[str] = set()
+        for path in sorted((root / "uplinks" / "profiles").glob("*.yml")):
+            validate_uplink(path, profile_ids)
+        router_paths = sorted((root / "openwrt").glob("*.yml"))
+        if not router_paths:
+            raise ModelError(f"{root / 'openwrt'}: no router models found")
+        router_chains: dict[str, list[str]] = {}
+        for path in router_paths:
+            router_model = load_model(path, "openwrt_router")
+            router_chains[router_model["id"]] = validate_router(path, transport_ids, profile_ids)
+        graph_bindings: dict[str, list[str]] = {router_id: [] for router_id in router_chains}
+        for path in sorted((root / "three_x_ui").glob("*.yml")):
+            for host in validate_three_x_ui(path, transport_ids, transport_models, router_chains):
+                if host not in openwrt_inventory_hosts:
+                    raise ModelError(f"{path}: enabled client host {host!r} is not in inventory/prod openwrt group")
+                if host in graph_bindings:
+                    graph_bindings[host].append(str(path))
+        for host, bindings in graph_bindings.items():
+            if len(bindings) != 1:
+                raise ModelError(
+                    f"model graph: {host} must have exactly one enabled three_x_ui binding; "
+                    f"found {len(bindings)}: {bindings}"
+                )
+    except (ModelError, OSError, yaml.YAMLError) as error:
+        print(f"transport model validation failed: {error}", file=sys.stderr)
+        return 1
+    print(
+        f"transport model validation passed: {len(transport_ids)} transports, "
+        f"{len(profile_ids)} uplink profiles, {len(router_paths)} OpenWrt routers"
+    )
+    return 0
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

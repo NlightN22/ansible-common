@@ -5,7 +5,7 @@ rule_section='{{ openwrt_route_control_runtime_rule_section }}'
 route_section='{{ openwrt_route_control_runtime_route_section }}'
 
 usage() {
-  printf '%s\n' "usage: $0 set-intercept <enabled|disabled> | set-route-interface <interface> | replace-xray-outbound <routing-file> <tag> <candidate-tags-json> | replace-xray-policy-outbound <routing-file> <policy-id> <tag> <candidate-tags-json> | publish-xray-config <target> <candidate>" >&2
+  printf '%s\n' "usage: $0 restore-intercept-routes | set-intercept <enabled|disabled> | set-route-interface <interface> | replace-xray-outbound <routing-file> <tag> <candidate-tags-json> | replace-xray-policy-outbound <routing-file> <policy-id> <tag> <candidate-tags-json> | publish-xray-config <target> <candidate>" >&2
   exit 2
 }
 
@@ -53,10 +53,16 @@ publish_config() {
   echo changed=true
 }
 
-[ "$#" -ge 2 ] || usage
+{% include "intercept-route-restore.sh.j2" %}
+
+[ "$#" -ge 1 ] || usage
 command="$1"
 
 case "$command" in
+  restore-intercept-routes)
+    [ "$#" -eq 1 ] || usage
+    restore_intercept_routes
+    ;;
   set-intercept)
     case "$2" in
       enabled)

@@ -1,0 +1,84 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt' ~ (':&' ~ target_group if target_group is defined else '') }}"
+
+- name: Check 3x-ui hubs
+  hosts: "{{ 'three_x_ui_hubs' ~ (':&' ~ target_group if target_group is defined else '') }}"
+  become: true
+  gather_facts: true
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  tasks:
+    - name: Run 3x-ui hub healthcheck
+      ansible.builtin.import_role:
+        name: ansible_common.core.three_x_ui_hub
+        tasks_from: healthcheck
+      vars:
+        three_x_ui_hub_star_model_files: >-
+          {{
+            [inventory_env_dir ~ '/models/three_x_ui/' ~ three_x_ui_star_id ~ '.yml']
+            if three_x_ui_star_id is defined
+            else query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/three_x_ui/*.yml')
+          }}
+        three_x_ui_hub_management_model: >-
+          {{
+            lookup('ansible.builtin.file', inventory_env_dir ~ '/models/hosts/management_overrides.yml')
+            | from_yaml
+          }}
+
+- name: Check 3x-ui OpenWrt routing clients
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' ~ (':&' ~ target_group if target_group is defined else '') }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  pre_tasks:
+    - name: Load 3x-ui star model for OpenWrt routing healthcheck
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/three_x_ui/{{ three_x_ui_star_id | mandatory }}.yml"
+
+    - name: Load internet access policy for OpenWrt routing healthcheck
+      ansible.builtin.include_vars:
+        file: >-
+          {{ internet_access_policy_model_path | default(
+            (infrastructure_project_dir ~ '/.cache/internet-access-cidrs/internet_access_default.yml')
+            if (three_x_ui_star.openwrt_routing.required_access.policy_id | default('default')) == 'default'
+               and (lookup('ansible.builtin.fileglob', infrastructure_project_dir ~ '/.cache/internet-access-cidrs/internet_access_default.yml') | length > 0)
+            else inventory_env_dir ~ '/models/internet_access/' ~ (three_x_ui_star.openwrt_routing.required_access.policy_id | default('default')) ~ '.yml'
+          ) }}
+      when: three_x_ui_star.openwrt_routing.required_access is defined
+
+    - name: Select 3x-ui OpenWrt client model
+      ansible.builtin.set_fact:
+        three_x_ui_openwrt_client_model: >-
+          {{
+            (
+              three_x_ui_star.clients
+              | selectattr('host', 'equalto', inventory_hostname)
+              | list
+            ) | first | default({})
+          }}
+
+    - name: Skip OpenWrt hosts outside selected 3x-ui star client scope
+      ansible.builtin.meta: end_host
+      when: three_x_ui_openwrt_client_model | length == 0
+
+    - name: Skip OpenWrt hosts without enabled 3x-ui routing
+      ansible.builtin.meta: end_host
+      when:
+        - not (three_x_ui_openwrt_client_model.openwrt_routing.enabled | default(false) | bool)
+
+    - name: Load generated management observations for OpenWrt routing healthcheck
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/generated/management_addresses.yml"
+        name: three_x_ui_openwrt_routing_management_generated_model
+
+  tasks:
+    - name: Run 3x-ui OpenWrt routing healthcheck
+      ansible.builtin.import_role:
+        name: ansible_common.core.three_x_ui_openwrt_routing
+        tasks_from: healthcheck

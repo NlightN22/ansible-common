@@ -4,7 +4,7 @@
 
 - name: Render authoritative application routing fragment
   ansible.builtin.set_fact:
-    openwrt_reconcile_expected_routing: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/../../' ~ openwrt_xp2p_three_x_ui_routing.routing_template, convert_data=False) | from_json }}"
+    openwrt_reconcile_expected_routing: "{{ lookup('ansible.builtin.template', openwrt_xp2p_three_x_ui_routing.routing_template, convert_data=False) | from_json }}"
   vars:
     three_x_ui_openwrt_routing_proxy_outbound_tag: "{{ openwrt_xp2p_three_x_ui_routing.proxy_outbound_tag }}"
     three_x_ui_openwrt_routing_final_outbound_tag: "{{ openwrt_xp2p_three_x_ui_routing.final_outbound_tag }}"

@@ -1,0 +1,101 @@
+---
+- name: Select WireGuard endpoint failover settings
+  ansible.builtin.set_fact:
+    openwrt_wireguard_failover_transport: >-
+      {{ resolved_wireguard_network.effective_transport
+         | default(wireguard_site.preferred_transport) }}
+    openwrt_wireguard_failover_endpoint_host: "{{ wireguard_site.endpoint.host }}"
+    openwrt_wireguard_failover_endpoint_port: "{{ wireguard_site.endpoint.port }}"
+    openwrt_wireguard_failover_endpoint_fallback_enabled: "{{ wireguard_site.endpoint.fallback.enabled }}"
+    openwrt_wireguard_failover_transport_type: "{{ openwrt_wireguard_failover_transport.type }}"
+    openwrt_wireguard_failover_transport_interface: "{{ openwrt_wireguard_failover_transport.interface }}"
+    openwrt_wireguard_failover_transport_tag: "{{ openwrt_wireguard_failover_transport.outbound_tag }}"
+    openwrt_wireguard_failover_route_section: "{{ openwrt_wireguard_failover_transport.route.section }}"
+    openwrt_wireguard_failover_enabled: "{{ openwrt_wireguard_failover_transport.failover.enabled }}"
+    openwrt_wireguard_failover_disable_route_when_dead: "{{ openwrt_wireguard_failover_transport.failover.disable_route_when_dead }}"
+    openwrt_wireguard_failover_restore_route_when_alive: "{{ openwrt_wireguard_failover_transport.failover.restore_route_when_alive }}"
+    openwrt_wireguard_failover_switch_delay_seconds: "{{ openwrt_wireguard_failover_transport.failover.switch_delay_seconds }}"
+    openwrt_wireguard_failover_restore_switch_delay_seconds: >-
+      {{
+        openwrt_wireguard_failover_transport.failover.restore_switch_delay_seconds
+        | default(openwrt_wireguard_failover_transport.failover.switch_delay_seconds)
+      }}
+
+- name: Validate WireGuard endpoint failover model
+  ansible.builtin.assert:
+    that:
+      - openwrt_wireguard_failover_endpoint_host | length > 0
+      - openwrt_wireguard_failover_endpoint_port | int > 0
+      - openwrt_wireguard_failover_endpoint_fallback_enabled | bool
+      - openwrt_wireguard_failover_transport_type in ['xp2p', 'xp2p_xray']
+      - openwrt_wireguard_failover_transport_interface | length > 0
+      - openwrt_wireguard_failover_transport_tag | length > 0
+      - openwrt_wireguard_failover_route_section | length > 0
+      - openwrt_wireguard_failover_enabled | bool
+      - openwrt_wireguard_failover_switch_delay_seconds | int >= 30
+      - openwrt_wireguard_failover_restore_switch_delay_seconds | int >= openwrt_wireguard_failover_switch_delay_seconds | int
+      - openwrt_wireguard_failover_instance_name | length > 0
+      - openwrt_wireguard_failover_script_path | length > 0
+      - openwrt_wireguard_failover_service_path | length > 0
+    fail_msg: "WireGuard endpoint failover model is incomplete for {{ inventory_hostname }} and site {{ openwrt_wireguard_failover_site_id }}."
+
+- name: Build WireGuard endpoint failover script and procd service
+  ansible.builtin.set_fact:
+    openwrt_wireguard_failover_script_content: "{{ lookup('ansible.builtin.template', 'wireguard-endpoint-failover.sh.j2') }}"
+    openwrt_wireguard_failover_service_content: "{{ lookup('ansible.builtin.template', 'wireguard-endpoint-failover.init.j2') }}"
+
+- name: Install WireGuard endpoint failover script
+  ansible.builtin.raw: |
+    changed=false
+    target='{{ openwrt_wireguard_failover_script_path }}'
+    tmp='/tmp/{{ openwrt_wireguard_failover_instance_name }}.ansible'
+    mkdir -p "$(dirname "$target")"
+    cat > "$tmp" <<'__ANSIBLE_WG_ENDPOINT_FAILOVER__'
+    {{ openwrt_wireguard_failover_script_content }}
+    __ANSIBLE_WG_ENDPOINT_FAILOVER__
+    chmod 0755 "$tmp"
+    if [ ! -f "$target" ] || ! cmp -s "$tmp" "$target"; then
+      mv "$tmp" "$target"
+      changed=true
+    else
+      rm -f "$tmp"
+    fi
+    echo "changed=$changed"
+  register: openwrt_wireguard_failover_install
+  changed_when: "'changed=true' in openwrt_wireguard_failover_install.stdout"
+
+- name: Install WireGuard endpoint failover procd service
+  ansible.builtin.raw: |
+    changed=false
+    target='{{ openwrt_wireguard_failover_service_path }}'
+    tmp='/tmp/{{ openwrt_wireguard_failover_instance_name }}.init.ansible'
+    mkdir -p "$(dirname "$target")"
+    cat > "$tmp" <<'__ANSIBLE_WG_ENDPOINT_FAILOVER_INIT__'
+    {{ openwrt_wireguard_failover_service_content }}
+    __ANSIBLE_WG_ENDPOINT_FAILOVER_INIT__
+    chmod 0755 "$tmp"
+    if [ ! -f "$target" ] || ! cmp -s "$tmp" "$target"; then
+      mv "$tmp" "$target"
+      changed=true
+    else
+      rm -f "$tmp"
+    fi
+    echo "changed=$changed"
+  register: openwrt_wireguard_failover_service_install
+  changed_when: "'changed=true' in openwrt_wireguard_failover_service_install.stdout"
+
+- name: Enable and start WireGuard endpoint failover procd service
+  ansible.builtin.raw: |
+    {{ openwrt_wireguard_failover_service_path }} enable
+    {{ openwrt_wireguard_failover_service_path }} restart
+  register: openwrt_wireguard_failover_service_start
+  changed_when: true
+  when: openwrt_wireguard_failover_service_enabled | bool
+
+- name: Stop and disable WireGuard endpoint failover procd service
+  ansible.builtin.raw: |
+    {{ openwrt_wireguard_failover_service_path }} stop || true
+    {{ openwrt_wireguard_failover_service_path }} disable || true
+  register: openwrt_wireguard_failover_service_stop
+  changed_when: true
+  when: not (openwrt_wireguard_failover_service_enabled | bool)

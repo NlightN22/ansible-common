@@ -7,7 +7,7 @@ import select
 import struct
 import subprocess
 
-from jinja2 import Environment
+from jinja2 import Environment, FileSystemLoader
 import pytest
 
 ROOT = Path(__file__).parents[1]
@@ -22,7 +22,7 @@ def publisher(tmp_path):
     stage = tmp_path / 'stage'
     template = (ROOT / 'roles/openwrt_route_control/templates/openwrt-route-control-runtime.sh.j2').read_text()
     script = tmp_path / 'helper'
-    script.write_text(Environment().from_string(template).render(
+    script.write_text(Environment(loader=FileSystemLoader(ROOT / "roles/openwrt_route_control/templates")).from_string(template).render(
         openwrt_route_control_runtime_rule_section='rule',
         openwrt_route_control_runtime_route_section='route',
         openwrt_route_control_runtime_staging_dir=str(stage)))

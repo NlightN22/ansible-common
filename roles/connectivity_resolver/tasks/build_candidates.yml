@@ -1,0 +1,45 @@
+---
+- name: Build resolver candidates for host
+  ansible.builtin.set_fact:
+    management_candidates: >-
+      {{
+        management_candidates
+        | combine({management_resolver_host: (candidate_document | from_yaml)}, recursive=True)
+      }}
+  vars:
+    host_data: "{{ hostvars[management_resolver_host] | default({}) }}"
+    override: "{{ management_overrides[management_resolver_host] | default({}) }}"
+    discovered: "{{ management_discovered[management_resolver_host] | default({}) }}"
+    candidate_document: |
+      {%- set ns = namespace(candidates=[]) -%}
+      {%- set dns_value = override.dns_name | default('') -%}
+      {%- if dns_value | length == 0 and (management_resolver_host is search('\\.')) -%}
+      {%- set dns_value = management_resolver_host -%}
+      {%- endif -%}
+      {%- if dns_value | length > 0 -%}
+      {%- set ns.candidates = ns.candidates + [{'path': 'dns', 'address': dns_value, 'source': 'inventory_name'}] -%}
+      {%- endif -%}
+      {%- for path_name, addresses in (override.declared_addresses | default({})).items() -%}
+      {%- for item in addresses -%}
+      {%- set ns.candidates = ns.candidates + [{'path': path_name, 'address': item.address | default(item), 'source': item.source | default('declared')}] -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- for address in ([host_data.management_ip] if host_data.management_ip is defined else []) + (host_data.management_ips | default([])) -%}
+      {%- set path_name = 'vpn' if (address is match('^10\\.')) else 'lan' -%}
+      {%- set ns.candidates = ns.candidates + [{'path': path_name, 'address': address, 'source': 'inventory_management_ip'}] -%}
+      {%- endfor -%}
+      {%- for interface in discovered.interfaces | default([]) -%}
+      {%- for item in interface.addresses | default([]) -%}
+      {%- set address = item.address -%}
+      {%- if address is defined and address != '127.0.0.1' and not (item.is_global_unicast | default(false) | bool) -%}
+      {%- set path_name = 'vpn' if (address is match('^10\\.')) else 'lan' -%}
+      {%- set ns.candidates = ns.candidates + [{'path': path_name, 'address': address, 'source': 'discovered_interface', 'interface': interface.name | default('unknown')}] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {%- for item in discovered.public.addresses | default([]) -%}
+      {%- if item.address is defined -%}
+      {%- set ns.candidates = ns.candidates + [{'path': 'public', 'address': item.address, 'source': item.source | default('discovered_public'), 'confidence': item.confidence | default('unknown')}] -%}
+      {%- endif -%}
+      {%- endfor -%}
+      {{ ns.candidates | to_yaml }}

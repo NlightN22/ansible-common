@@ -1,0 +1,42 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: >-
+      {{
+        xp2p_management_resolver_scope
+        | default(
+            (
+              target_group
+              if (
+                target_group is defined
+                and (management_resolver_runtime_group | default('resolved_management')) not in target_group
+              )
+              else 'xp2p_' ~ (xp2p_star_id | mandatory)
+            )
+          )
+      }}
+
+- name: Discover XP2P members
+  hosts: "{{ target_group | default('xp2p_' ~ (xp2p_star_id | mandatory)) }}"
+  gather_facts: false
+  vars:
+    architecture_model_files: >-
+      {{
+        [inventory_env_dir ~ '/models/xp2p/' ~ (xp2p_star_id | mandatory) ~ '.yml']
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml')
+        + query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml')
+      }}
+    network_id: "{{ xp2p_star_id | mandatory }}"
+
+  pre_tasks:
+    - name: Load architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_load
+
+    - name: Normalize architecture model
+      ansible.builtin.include_role:
+        name: ansible_common.core.model_normalize
+
+  roles:
+    - role: ansible_common.core.xp2p_discovery

@@ -256,3 +256,14 @@
         or xp2p_client_network.current_member.routed_prefixes | default([]) | length == 0
         or 'xp2p_routed_firewall_health=ok' in xp2p_client_routed_firewall_health.stdout
     fail_msg: "XP2P client healthcheck failed on {{ inventory_hostname }}."
+
+- name: Check modeled OpenWrt DNS forwarding without repairs
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_client_apply
+    tasks_from: dns_forward
+  vars:
+    xp2p_client_dns_forwards: "{{ resolved_xp2p_network.current_member.dns_forwards }}"
+    xp2p_client_dns_forward_operation: healthcheck
+  when:
+    - xp2p_member_platform == 'openwrt'
+    - resolved_xp2p_network.current_member.dns_forwards | default([]) | length > 0

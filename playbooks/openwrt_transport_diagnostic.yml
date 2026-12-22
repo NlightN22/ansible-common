@@ -1,0 +1,81 @@
+---
+- name: Resolve management access for OpenWrt transport diagnostic
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ 'openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+
+- name: Run selected diagnostic transport healthcheck
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt' ~ ((':&' ~ target_group) if target_group is defined else '') }}"
+  gather_facts: false
+  serial: 1
+  tasks:
+    - name: Require diagnostic transport selection
+      ansible.builtin.assert:
+        that:
+          - diagnostic_transport_id is defined
+          - diagnostic_transport_id | length > 0
+        fail_msg: "Set diagnostic_transport_id to a router model diagnostic transport."
+
+    - name: Load router model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+        name: diagnostic_router_document
+
+    - name: Validate selected diagnostic transport is declared
+      ansible.builtin.assert:
+        that:
+          - diagnostic_transport_id in (diagnostic_router_document.openwrt_router.transports.diagnostic | default([]))
+        fail_msg: >-
+          {{ diagnostic_transport_id }} is not declared as a diagnostic transport
+          for {{ inventory_hostname }}. Read-only diagnostics require a model
+          transport with an independently verifiable egress path; transports
+          such as xp2p_ex4 require a separate controlled switch-and-rollback
+          workflow and must not be declared here.
+
+    - name: Load selected diagnostic transport
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/transports/{{ diagnostic_transport_id }}.yml"
+        name: diagnostic_transport_document
+
+    - name: Initialize diagnostic active outbound
+      ansible.builtin.set_fact:
+        diagnostic_active_outbound_tag: ""
+
+    - name: Discover diagnostic active Xray outbound from proxy routing rules
+      ansible.builtin.raw: >-
+        jq -r --arg candidate_tag
+        "{{ diagnostic_transport_document.transport.dataplane.outbound_tag | default('') }}"
+        '[.rules[]?.outboundTag? as $tag |
+        select($tag != null and $tag == $candidate_tag) | $tag] |
+        if length > 0 then .[0] else "" end'
+        /etc/xp2p/config-client/routing.rules.after-xp2p-managed.json
+      register: diagnostic_active_outbound
+      changed_when: false
+      failed_when: false
+      when:
+        - diagnostic_transport_document.transport.type | default('') in ['xp2p', 'xp2p_xray']
+
+    - name: Publish diagnostic active Xray outbound
+      ansible.builtin.set_fact:
+        diagnostic_active_outbound_tag: "{{ diagnostic_active_outbound.stdout | trim }}"
+      when: diagnostic_active_outbound is defined
+
+    - name: Run normalized diagnostic health
+      ansible.builtin.include_role:
+        name: ansible_common.core.transport_health
+      vars:
+        transport_health_router_model: "{{ diagnostic_router_document.openwrt_router }}"
+        transport_health_candidates:
+          - "{{ diagnostic_transport_document.transport }}"
+        transport_health_require_wan_direct: false
+        transport_health_fail_on_dead: true
+        transport_health_active_outbound_tag: "{{ diagnostic_active_outbound_tag }}"
+
+    - name: Report diagnostic transport result
+      ansible.builtin.debug:
+        msg:
+          transport: "{{ diagnostic_transport_id }}"
+          active_outbound: "{{ diagnostic_active_outbound_tag }}"
+          status: "{{ transport_health_status }}"
+          selected_transport: "{{ transport_health_model.id | default('none') }}"
+          candidate_results: "{{ transport_health_candidate_results }}"

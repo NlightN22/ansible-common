@@ -1,0 +1,18 @@
+---
+- name: Resolve the selected OpenWrt policy scope
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "openwrt:&{{ target_group | mandatory }}"
+
+- name: Manage independent XP2P policies on selected OpenWrt routers
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt:&' ~ (target_group | mandatory) }}"
+  gather_facts: false
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    xp2p_openwrt_policy_model_file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+  tasks:
+    - name: Run the shared policy workflow with inspection as the default
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_openwrt_policy

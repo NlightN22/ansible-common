@@ -1,0 +1,33 @@
+---
+- name: Install multi-policy runtime modules without changing Xray routing
+  ansible.builtin.include_tasks: deploy_file.yml
+  vars:
+    runtime_artifact:
+      target: "{{ xp2p_openwrt_policy_runtime_dir }}/{{ runtime_module }}"
+      content: "{{ lookup('ansible.builtin.file', role_path ~ '/../../scripts/openwrt/xp2p-policy/' ~ runtime_module, rstrip=false) }}"
+      shell: "{{ runtime_module in ['run', 'probes.sh', 'publication.sh'] }}"
+  loop:
+    - run
+    - probes.sh
+    - publication.sh
+    - decide.jq
+    - select.jq
+  loop_control:
+    loop_var: runtime_module
+
+- name: Install the validated model runtime contract
+  ansible.builtin.include_tasks: deploy_file.yml
+  vars:
+    runtime_artifact:
+      target: "{{ xp2p_policy_config_path }}"
+      content: "{{ xp2p_openwrt_policy_runtime_plan | to_nice_json }}"
+      mode: '0600'
+      secret: true
+
+- name: Install the model-owned policy procd service
+  ansible.builtin.include_tasks: deploy_file.yml
+  vars:
+    runtime_artifact:
+      target: "{{ xp2p_policy_service_path }}"
+      content: "{{ lookup('ansible.builtin.template', 'policy-service.j2') }}"
+      shell: true
