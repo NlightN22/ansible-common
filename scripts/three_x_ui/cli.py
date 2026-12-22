@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import uuid
 import os
 import sys
 from pathlib import Path
@@ -109,6 +110,13 @@ def build_parser() -> argparse.ArgumentParser:
     add.add_argument("--password", dest="client_password")
     add.add_argument("--comment", default="managed by infra-ansible")
 
+    add_vless = subparsers.add_parser("add-vless")
+    add_vless.add_argument("--inbound-id", type=int, required=True)
+    add_vless.add_argument("--email", required=True)
+    add_vless.add_argument("--id", dest="client_id")
+    add_vless.add_argument("--flow", default="")
+    add_vless.add_argument("--comment", default="managed by infra-ansible")
+
     delete = subparsers.add_parser("delete")
     delete.add_argument("--inbound-id", type=int, required=True)
     delete.add_argument("--email", required=True)
@@ -172,6 +180,11 @@ def run_command(args: argparse.Namespace, client: ThreeXUIClient) -> int:
         password = args.client_password or generate_password()
         client.add_trojan_client(args.inbound_id, args.email, password, comment=args.comment)
         print_json({"email": args.email, "password": password, "added": True})
+        return 0
+    if args.command == "add-vless":
+        client_id = args.client_id or str(uuid.uuid4())
+        client.add_vless_client(args.inbound_id, args.email, client_id, flow=args.flow, comment=args.comment)
+        print_json({"email": args.email, "id": client_id, "added": True})
         return 0
     if args.command == "delete":
         deleted = client.delete_client(args.inbound_id, args.email)
