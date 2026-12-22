@@ -89,20 +89,30 @@
     seconds: 5
   when: openwrt_multiwan_operation == 'apply'
 
-- name: Prove management remains usable after activation
-  ansible.builtin.raw: "true"
+- name: Prove management with a real SSH login from the controller
+  ansible.builtin.command:
+    argv:
+      - ssh
+      - -i
+      - "{{ ansible_ssh_private_key_file | default(ansible_private_key_file) }}"
+      - -p
+      - "{{ ansible_port | default(22) | string }}"
+      - -o
+      - BatchMode=yes
+      - -o
+      - ConnectTimeout=3
+      - -o
+      - ControlMaster=no
+      - -o
+      - ControlPath=none
+      - "{{ ansible_user | default('root') }}@{{ ansible_host | default(inventory_hostname) }}"
+      - 'true'
+  delegate_to: localhost
   register: multiwan_management_check
-  until: multiwan_management_check is not unreachable and multiwan_management_check.rc | default(1) == 0
-  retries: 12
+  until: multiwan_management_check.rc == 0
+  retries: 18
   delay: 3
-  ignore_unreachable: true
   changed_when: false
-
-- name: Require recovered management before canceling rollback
-  ansible.builtin.assert:
-    that:
-      - multiwan_management_check is not unreachable
-      - multiwan_management_check.rc | default(1) == 0
 
 - name: Verify selected route and fresh health before canceling rollback
   ansible.builtin.include_tasks: healthcheck.yml

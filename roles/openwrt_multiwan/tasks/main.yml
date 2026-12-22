@@ -117,3 +117,21 @@
 - name: Verify existing multi-WAN recovery without repairs
   ansible.builtin.include_tasks: healthcheck.yml
   when: openwrt_multiwan_operation in ['apply', 'healthcheck']
+
+- name: Check for an earlier guard after a successful apply healthcheck
+  ansible.builtin.raw: test -f /tmp/ansible-rollback/multiwan/armed
+  register: multiwan_pending_guard
+  changed_when: false
+  failed_when: false
+  when: openwrt_multiwan_operation == 'apply'
+
+- name: Finalize an earlier successful activation without replacing its backups
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_rollback
+    tasks_from: cancel
+  vars:
+    openwrt_rollback_runtime_dir: /tmp/ansible-rollback/multiwan
+    openwrt_rollback_persistent_dir: /etc/ansible-rollback/multiwan
+  when:
+    - openwrt_multiwan_operation == 'apply'
+    - multiwan_pending_guard.rc | default(1) == 0
