@@ -59,13 +59,19 @@
 - name: Install OpenWrt base packages
   ansible.builtin.raw: |
     missing=""
+    installed=$(opkg list-installed | awk '{print $1}')
     for package in {{ openwrt_base_packages | join(' ') }}; do
-      if ! opkg list-installed "$package" | grep -q "^$package - "; then
-        missing="$missing $package"
-      fi
+      # Satisfied by the package itself, by an installed package that
+      # provides or conflicts with it, or by an installed <name>-* variant
+      # (e.g. tcpdump-mini, nano-full) that ships the same command.
+      if printf '%s\n' "$installed" | grep -qx "$package"; then continue; fi
+      if grep -lsE "^(Provides|Conflicts):.*(^|[ ,:])$package([ ,]|$)" /usr/lib/opkg/info/*.control >/dev/null 2>&1; then continue; fi
+      if printf '%s\n' "$installed" | grep -q "^$package-" && command -v "$package" >/dev/null 2>&1; then continue; fi
+      missing="$missing $package"
     done
     if [ -n "$missing" ]; then
-      opkg install $missing
+      # Never exit 255: Ansible raw reports that as an SSH failure.
+      opkg install $missing || exit 1
     fi
   when: openwrt_base_packages | length > 0
   register: openwrt_install_packages
