@@ -4,3 +4,7 @@ reverse_ssh_hub_lease_dispatcher_path: /usr/local/sbin/reverse-ssh-key-command
 reverse_ssh_hub_lease_authorized_keys_path: /root/.ssh/authorized_keys
 reverse_ssh_hub_lease_allowed_listeners: []
 reverse_ssh_hub_lease_termination_timeout_seconds: 5
+# Drop dead reverse tunnels so a rebooted client can rebind its listener.
+reverse_ssh_hub_lease_sshd_dropin_path: /etc/ssh/sshd_config.d/80-reverse-ssh-keepalive.conf
+reverse_ssh_hub_lease_client_alive_interval: 15
+reverse_ssh_hub_lease_client_alive_count_max: 4
