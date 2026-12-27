@@ -122,7 +122,7 @@
     - name: Declare persistent rollback coverage
       ansible.builtin.set_fact:
         openwrt_rollback_paths: >-
-          {{ ['/etc/config/network', '/etc/config/firewall',
+          {{ ['/etc/config/network', '/etc/config/firewall', '/etc/config/dhcp',
               '/etc/xp2p/config-client/routing.rules.after-xp2p-managed.json',
               '/etc/xp2p/config-client/routing.rules.after-xp2p-managed.json.failover-base',
               '/var/lib/openwrt-transport-failover/openwrt-transport-failover.routing-base.json',
@@ -210,6 +210,9 @@
           ansible.builtin.pause:
             seconds: 5
           when: openwrt_transport_failover_backup_migration.changed | default(false) | bool
+
+        - name: Reconcile LAN DNS from its model
+          ansible.builtin.include_tasks: tasks/openwrt/reconcile_lan_dns.yml
 
         - name: Verify complete owned routing and egress health
           ansible.builtin.include_role:

@@ -84,6 +84,11 @@
       /etc/init.d/firewall restart >> "$log_path" 2>&1 || log "firewall restart failed"
     fi
 
+    if [ -f "$backup_dir/etc/config/dhcp.backup" ]; then
+      log "restarting dnsmasq"
+      /etc/init.d/dnsmasq restart >> "$log_path" 2>&1 || log "dnsmasq restart failed"
+    fi
+
     log "soft rollback finished; waiting for cancel before hard stage"
     sleep "$hard_delay"
 

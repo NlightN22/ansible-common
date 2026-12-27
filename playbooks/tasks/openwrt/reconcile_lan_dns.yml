@@ -1,0 +1,24 @@
+---
+- name: Detect LAN DNS drift from the DNS model
+  ansible.builtin.include_tasks: healthcheck_lan_dns.yml
+  vars:
+    openwrt_lan_dns_enforce: false
+
+- name: Restore LAN DNS from the DNS model
+  when: openwrt_lan_dns_drift | length > 0
+  block:
+    - name: Apply the declared LAN DNS state
+      ansible.builtin.include_tasks: apply_lan_dns.yml
+      vars:
+        lan_dns_servers: "{{ openwrt_lan_dns_expected | first | default([]) }}"
+        lan_dns_forwards: "{{ openwrt_lan_dns_expected_forwards }}"
+        lan_dhcp_gateway: "{{ openwrt_lan_dhcp_gateway | default('') }}"
+
+    - name: Wait for dnsmasq to serve the restored settings
+      ansible.builtin.raw: sleep 4
+      changed_when: false
+
+    - name: Require the restored LAN DNS state
+      ansible.builtin.include_tasks: healthcheck_lan_dns.yml
+      vars:
+        openwrt_lan_dns_enforce: true

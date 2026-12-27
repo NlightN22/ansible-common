@@ -42,53 +42,8 @@
 
     - name: Apply and verify LAN DNS advertisements
       block:
-        - name: Configure DHCP option 6 for LAN DNS
-          ansible.builtin.raw: |
-            set -eu
-            desired_dns=''
-            {% if lan_dns_servers | length > 0 %}
-            desired_dns='6,{{ lan_dns_servers | join(",") }}'
-            {% endif %}
-            desired_gateway='3,{{ lan_dhcp_gateway }}'
-            replace_gateway='{{ (lan_dhcp_gateway | length > 0) | ternary("1", "0") }}'
-            current="$(uci -q get dhcp.lan.dhcp_option || true)"
-
-            uci -q delete dhcp.lan.dhcp_option || true
-            {% raw %}
-            printf '%s\n' "$current" |
-              tr ' ' '\n' |
-              while IFS= read -r option; do
-                [ -n "$option" ] || continue
-                case "$option" in
-                  6,*)
-                    [ -n "$desired_dns" ] || uci add_list "dhcp.lan.dhcp_option=$option"
-                    ;;
-                  3,*)
-                    [ "$replace_gateway" = 0 ] && uci add_list "dhcp.lan.dhcp_option=$option"
-                    ;;
-                  *) uci add_list "dhcp.lan.dhcp_option=$option" ;;
-                esac
-              done
-            {% endraw %}
-            [ -n "$desired_dns" ] && uci add_list "dhcp.lan.dhcp_option=$desired_dns"
-            [ "$replace_gateway" = 1 ] && uci add_list "dhcp.lan.dhcp_option=$desired_gateway"
-
-            {% for forward in lan_dns_forwards %}
-            for server in $(uci -q get dhcp.@dnsmasq[0].server || true); do
-              case "$server" in
-                '/{{ forward.zone }}/'*) uci del_list "dhcp.@dnsmasq[0].server=$server" ;;
-              esac
-            done
-            {% for master in forward.servers %}
-            uci add_list 'dhcp.@dnsmasq[0].server=/{{ forward.zone }}/{{ master }}'
-            {% endfor %}
-            {% endfor %}
-
-            uci commit dhcp
-            /etc/init.d/dnsmasq restart >/tmp/ansible-dnsmasq-restart.log 2>&1
-          register: lan_dns_apply
-          changed_when: true
-          failed_when: false
+        - name: Configure LAN DNS advertisements and domain forwards
+          ansible.builtin.include_tasks: tasks/openwrt/apply_lan_dns.yml
 
         - name: Verify persisted LAN DNS DHCP option
           ansible.builtin.raw: |
