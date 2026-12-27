@@ -1,6 +1,8 @@
 ---
 xp2p_dat_refresh_cache_dir: "{{ playbook_dir }}/../../.cache/xp2p-dat-refresh"
 xp2p_dat_refresh_force: false
+# HTTP proxy tried first for upstream downloads; empty means direct only.
+xp2p_dat_refresh_download_proxy: ""
 xp2p_dat_refresh_max_age_days: 14
 xp2p_dat_refresh_verify_socks: false
 xp2p_dat_refresh_restart_service: false

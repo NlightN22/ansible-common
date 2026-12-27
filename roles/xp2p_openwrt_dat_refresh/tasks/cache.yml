@@ -15,7 +15,7 @@
     state: directory
     mode: "0755"
 
-- name: Download and verify upstream XP2P dat files against GitHub SHA-256 sidecars
+- name: Download and verify upstream XP2P dat files through the download proxy
   ansible.builtin.get_url:
     url: "{{ item.url }}"
     dest: "{{ xp2p_dat_refresh_cache_dir }}/{{ xp2p_dat_refresh_model.id }}/{{ item.name }}"
@@ -23,13 +23,42 @@
     mode: "0644"
     timeout: 60
     force: "{{ xp2p_dat_refresh_force | bool }}"
+  # An inherited NO_PROXY='*' would silently bypass the selected proxy.
+  environment:
+    https_proxy: "{{ xp2p_dat_refresh_download_proxy }}"
+    HTTPS_PROXY: "{{ xp2p_dat_refresh_download_proxy }}"
+    no_proxy: ""
+    NO_PROXY: ""
   loop: "{{ xp2p_dat_refresh_model.dat_files }}"
   loop_control:
     label: "{{ item.name }}"
-  register: xp2p_dat_refresh_upstream_download
+  register: xp2p_dat_refresh_proxy_download
+  retries: 2
+  delay: 2
+  until: xp2p_dat_refresh_proxy_download is succeeded
+  ignore_errors: true
+  when: xp2p_dat_refresh_download_proxy | length > 0
+
+- name: Download and verify upstream XP2P dat files directly when the proxy is unavailable
+  ansible.builtin.get_url:
+    url: "{{ item.url }}"
+    dest: "{{ xp2p_dat_refresh_cache_dir }}/{{ xp2p_dat_refresh_model.id }}/{{ item.name }}"
+    checksum: "sha256:{{ item.checksum_url }}"
+    mode: "0644"
+    timeout: 60
+    force: "{{ xp2p_dat_refresh_force | bool }}"
+    use_proxy: false
+  loop: "{{ xp2p_dat_refresh_model.dat_files }}"
+  loop_control:
+    label: "{{ item.name }}"
+    index_var: xp2p_dat_refresh_index
+  register: xp2p_dat_refresh_direct_download
   retries: 4
   delay: 2
-  until: xp2p_dat_refresh_upstream_download is succeeded
+  until: xp2p_dat_refresh_direct_download is succeeded
+  when: >-
+    xp2p_dat_refresh_download_proxy | length == 0
+    or xp2p_dat_refresh_proxy_download.results[xp2p_dat_refresh_index] is failed
 
 - name: Validate local XP2P dat files
   ansible.builtin.stat:
