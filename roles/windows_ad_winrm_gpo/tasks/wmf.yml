@@ -1,0 +1,115 @@
+---
+- name: Validate WMF rollout inputs
+  ansible.builtin.assert:
+    that:
+      - (windows_ad_wmf_package_source | length > 0) or (windows_ad_wmf_x86_package_source | default('') | length > 0)
+      - windows_ad_wmf_x64_package_sha256 | regex_search('^[0-9a-fA-F]{64}$')
+      - windows_ad_wmf_x86_package_sha256 | regex_search('^[0-9a-fA-F]{64}$')
+      - windows_ad_wmf_target_computer_names | length > 0
+    fail_msg: WMF rollout requires a local package, SHA-256, and an explicit target list.
+  changed_when: false
+
+- name: Ensure separate WMF GPO and links
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module ActiveDirectory
+      Import-Module GroupPolicy
+      $domain = '{{ windows_ad_winrm_gpo_domain }}'
+      $server = '{{ windows_ad_winrm_gpo_server }}'
+      $gpoName = '{{ windows_ad_wmf_gpo_name | replace("'", "''") }}'
+      $comment = '{{ windows_ad_wmf_gpo_comment | replace("'", "''") }}'
+      $targetComputers = @(
+      {% for computer in windows_ad_wmf_target_computer_names %}
+        '{{ computer }}'
+      {% endfor %}
+      )
+      $linkTargets = @(
+      {% for link_target in windows_ad_wmf_gpo_link_targets %}
+        '{{ link_target }}'
+      {% endfor %}
+      )
+      $gpo = Get-GPO -Name $gpoName -Domain $domain -Server $server -ErrorAction SilentlyContinue
+      if (-not $gpo) {
+        $gpo = New-GPO -Name $gpoName -Domain $domain -Server $server -Comment $comment
+      }
+      Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel GpoRead -Replace
+      foreach ($computerName in $targetComputers) {
+        if (Get-ADComputer -Identity $computerName -Server $server -ErrorAction SilentlyContinue) {
+          Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName $computerName -TargetType Computer -PermissionLevel GpoApply -Replace
+        }
+      }
+      foreach ($linkTarget in $linkTargets) {
+        $links = @(Get-GPInheritance -Target $linkTarget -Domain $domain -Server $server -ErrorAction Stop).GpoLinks |
+          Where-Object { $_.GpoId -eq $gpo.Id }
+        if ($links.Count -eq 0) {
+          New-GPLink -Guid $gpo.Id -Target $linkTarget -LinkEnabled Yes -Enforced No -Domain $domain -Server $server | Out-Null
+        }
+      }
+      $Ansible.Result = [pscustomobject]@{ GpoName = $gpoName; GpoId = [string]$gpo.Id; Targets = $targetComputers; Links = $linkTargets } | ConvertTo-Json -Depth 4
+      $Ansible.Changed = $true
+
+- name: Publish WMF package to the selected DC SYSVOL source
+  ansible.windows.win_powershell:
+    script: |
+      New-Item -Path 'C:\Windows\SYSVOL\domain\Infra\WMF5.1' -ItemType Directory -Force | Out-Null
+  changed_when: false
+
+- name: Copy WMF package to the selected DC SYSVOL source
+  ansible.windows.win_copy:
+    src: "{{ item.source }}"
+    dest: "C:\\Windows\\SYSVOL\\domain\\Infra\\WMF5.1\\{{ item.name }}"
+  loop:
+    - name: "{{ windows_ad_wmf_x64_package_name }}"
+      source: "{{ windows_ad_wmf_package_source }}"
+    - name: "{{ windows_ad_wmf_x86_package_name }}"
+      source: "{{ windows_ad_wmf_x86_package_source | default('') }}"
+  when: item.source | length > 0
+  register: windows_ad_wmf_package_copy
+
+- name: Resolve selected GPO policy path
+  ansible.windows.win_powershell:
+    script: |
+      Import-Module GroupPolicy
+      $gpo = Get-GPO -Name '{{ windows_ad_wmf_gpo_name | replace("'", "''") }}' -Domain '{{ windows_ad_winrm_gpo_domain }}' -Server '{{ windows_ad_winrm_gpo_server }}'
+      $path = "C:\\Windows\\SYSVOL\\domain\\Policies\\{$($gpo.Id.ToString().ToUpper())}"
+      $Ansible.Result = $path
+      Write-Output $path
+  register: windows_ad_wmf_gpo_lookup
+
+- name: Set selected GPO policy path
+  ansible.builtin.set_fact:
+    windows_ad_wmf_gpo_policy_path: "{{ windows_ad_wmf_gpo_lookup.result | default(windows_ad_wmf_gpo_lookup.output | first) | trim }}"
+
+- name: Publish WMF startup script to the selected GPO
+  ansible.windows.win_template:
+    src: Infra-WMF-5.1-Install.ps1.j2
+    dest: "{{ windows_ad_wmf_gpo_policy_path }}\\Machine\\Scripts\\Startup\\Infra-WMF-5.1-Install.ps1"
+  register: windows_ad_wmf_script_copy
+
+- name: Increment computer GPO version after WMF script publication
+  ansible.windows.win_powershell:
+    script: |
+      $gptPath = Join-Path '{{ windows_ad_wmf_gpo_policy_path }}' 'GPT.INI'
+      $lines = @(Get-Content -Path $gptPath)
+      $version = 0
+      $versionLine = $lines | Where-Object { $_ -match '^Version=(\d+)$' } | Select-Object -First 1
+      if ($versionLine) { $version = [int]$matches[1] }
+      $userVersion = [int][Math]::Floor($version / 65536)
+      $computerVersion = [int]($version - ($userVersion * 65536))
+      $newVersion = [int](($userVersion * 65536) + [Math]::Max($computerVersion + 1, 1))
+      @('[General]', "Version=$newVersion", 'displayName={{ windows_ad_wmf_gpo_name }}', '') | Set-Content -Path $gptPath -Encoding ASCII
+      $gpo = Get-GPO -Name '{{ windows_ad_wmf_gpo_name | replace("'", "''") }}' -Domain '{{ windows_ad_winrm_gpo_domain }}' -Server '{{ windows_ad_winrm_gpo_server }}'
+      Set-ADObject -Identity "CN={$($gpo.Id.ToString().ToUpper())},CN=Policies,CN=System,DC={{ windows_ad_winrm_gpo_domain | replace('.', ',DC=') }}" -Server '{{ windows_ad_winrm_gpo_server }}' -Replace @{ versionNumber = $newVersion }
+      $Ansible.Changed = $true
+
+- name: Report WMF rollout publication
+  ansible.builtin.debug:
+    msg:
+      package: "{{ windows_ad_wmf_package_name }}"
+      x64_sha256: "{{ windows_ad_wmf_x64_package_sha256 }}"
+      x86_sha256: "{{ windows_ad_wmf_x86_package_sha256 }}"
+      targets: "{{ windows_ad_wmf_target_computer_names }}"
+      reboot_required: true
+      automatic_reboot_enabled: "{{ windows_ad_wmf_allow_restart | bool }}"
+  changed_when: false

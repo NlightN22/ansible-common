@@ -1,0 +1,77 @@
+---
+- name: Validate model-defined DNS registration policy
+  ansible.builtin.assert:
+    that:
+      - ad_network_identity_policy.allowed_interfaces is defined
+      - ad_network_identity_policy.allowed_interfaces | length > 0
+      - ad_network_identity_policy.allowed_interfaces | map(attribute='register_dns') | select('defined') | list | length == ad_network_identity_policy.allowed_interfaces | length
+    fail_msg: >-
+      Every model-defined interface must declare register_dns for
+      {{ inventory_hostname }}.
+
+- name: Apply model-defined DNS registration policy to allowed interfaces
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $policies = ConvertFrom-Json @'
+    {{ ad_network_identity_policy.allowed_interfaces | to_json }}
+    '@
+    $changed = $false
+    $netlogonChanged = $false
+    $results = @()
+
+    foreach ($policy in @($policies)) {
+      $alias = [string]$policy.alias
+      $desiredRegister = [System.Convert]::ToBoolean($policy.register_dns)
+      $current = Get-DnsClient -InterfaceAlias $alias -ErrorAction Stop
+      $needsUpdate = $current.RegisterThisConnectionsAddress -ne $desiredRegister
+      if ($needsUpdate) {
+        Set-DnsClient -InterfaceAlias $alias -RegisterThisConnectionsAddress $desiredRegister -ErrorAction Stop
+        $changed = $true
+      }
+      $updated = Get-DnsClient -InterfaceAlias $alias -ErrorAction Stop
+      $results += [pscustomobject]@{
+        InterfaceAlias = $updated.InterfaceAlias
+        RegisterThisConnectionsAddress = $updated.RegisterThisConnectionsAddress
+        Changed = $needsUpdate
+      }
+    }
+
+    $avoidJson = '{{ ad_network_identity_policy.dns_avoid_register_records | default([]) | to_json }}'
+    $desiredAvoid = @()
+    if ($avoidJson -ne '[]') {
+      $desiredAvoid = @(
+        ConvertFrom-Json -InputObject $avoidJson |
+          ForEach-Object { [string]$_ } | Sort-Object -Unique
+      )
+    }
+    $registryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters'
+    $netlogonKey = Get-Item -LiteralPath $registryPath -ErrorAction Stop
+    $existingAvoidValue = $netlogonKey.GetValue('DnsAvoidRegisterRecords', $null)
+    $currentAvoid = @()
+    if ($null -ne $existingAvoidValue) {
+      $currentAvoid = @($existingAvoidValue | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+    }
+    $currentAvoidText = $currentAvoid -join "`n"
+    $desiredAvoidText = $desiredAvoid -join "`n"
+    if ($currentAvoid.Count -gt 0 -and $currentAvoidText -ne $desiredAvoidText) {
+      throw "Existing DnsAvoidRegisterRecords on $env:COMPUTERNAME differs from the model; review before replacing it."
+    }
+    if ($currentAvoidText -ne $desiredAvoidText) {
+      if ($desiredAvoid.Count -gt 0) {
+        New-ItemProperty -LiteralPath $registryPath -Name DnsAvoidRegisterRecords `
+          -PropertyType MultiString -Value ([string[]]$desiredAvoid) -Force -ErrorAction Stop | Out-Null
+      } elseif ($currentAvoid.Count -gt 0) {
+        Remove-ItemProperty -LiteralPath $registryPath -Name DnsAvoidRegisterRecords -ErrorAction Stop
+      }
+      $netlogonChanged = $true
+    }
+
+    [pscustomobject]@{ Changed = ($changed -or $netlogonChanged); InterfaceChanged = $changed; NetlogonChanged = $netlogonChanged; DnsAvoidRegisterRecords = $desiredAvoid; Interfaces = $results } |
+      ConvertTo-Json -Compress -Depth 4
+  register: windows_dns_registration_apply
+  changed_when: (windows_dns_registration_apply.stdout | from_json).Changed | bool
+
+- name: Show model-defined DNS registration result
+  ansible.builtin.debug:
+    var: windows_dns_registration_apply.stdout
+  changed_when: false

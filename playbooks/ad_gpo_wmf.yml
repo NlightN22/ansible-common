@@ -1,0 +1,36 @@
+---
+- name: Load selected AD model for WMF GPO workflow
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Load AD topology model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add selected AD GPO management host
+      ansible.builtin.add_host:
+        name: "{{ ad_gpo_management_host | default(ad_replication_topology.hub.dc_host) }}"
+        groups: ad_wmf_gpo_management
+        windows_ad_winrm_gpo_domain: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_domain_dns_name }}"
+        windows_ad_winrm_gpo_server: "{{ ad_gpo_management_server | default('localhost') }}"
+        windows_ad_wmf_gpo_name: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_wmf_gpo_name | default('Infra Install WMF 5.1') }}"
+        windows_ad_wmf_gpo_comment: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_wmf_gpo_comment | default('Managed by infra-ansible; staged WMF 5.1 rollout.') }}"
+        windows_ad_wmf_gpo_link_targets: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_wmf_gpo_link_targets | default(hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_link_targets) }}"
+        windows_ad_wmf_package_source: "{{ ad_wmf_package_source | default('') }}"
+        windows_ad_wmf_x86_package_source: "{{ ad_wmf_x86_package_source | default('') }}"
+        windows_ad_wmf_target_computer_names: "{{ ad_wmf_target_computer_names | default([]) }}"
+        windows_ad_wmf_allow_restart: "{{ ad_wmf_allow_restart | default(false) | bool }}"
+      changed_when: false
+
+- name: Publish selected WMF 5.1 GPO
+  hosts: ad_wmf_gpo_management
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  tasks:
+    - name: Configure WMF 5.1 GPO when apply is requested
+      ansible.builtin.include_role:
+        name: ansible_common.core.windows_ad_winrm_gpo
+        tasks_from: wmf
+      when: wmf_gpo_operation | default('apply') == 'apply'

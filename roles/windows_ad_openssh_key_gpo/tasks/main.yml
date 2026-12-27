@@ -1,0 +1,169 @@
+---
+- name: Validate OpenSSH key GPO inputs
+  ansible.builtin.assert:
+    that:
+      - windows_ad_openssh_key_gpo_name | length > 0
+      - windows_ad_openssh_key_gpo_server | length > 0
+      - windows_ad_openssh_key_gpo_link_targets | length > 0
+      - (windows_ad_openssh_key_gpo_target_computer_names | length > 0) or (windows_ad_openssh_key_gpo_apply_to_authenticated_users | bool)
+      - windows_ad_openssh_key_gpo_public_key | length > 0
+
+- name: Ensure OpenSSH administrator key GPO
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module ActiveDirectory
+      Import-Module GroupPolicy
+
+      $domain = '{{ windows_ad_openssh_key_gpo_domain }}'
+      $server = '{{ windows_ad_openssh_key_gpo_server }}'
+      $gpoName = '{{ windows_ad_openssh_key_gpo_name | replace("'", "''") }}'
+      $comment = '{{ windows_ad_openssh_key_gpo_comment | replace("'", "''") }}'
+      $keyFileName = '{{ windows_ad_openssh_key_gpo_key_file_name }}'
+      $localDirectory = '{{ windows_ad_openssh_key_gpo_local_directory }}'
+      $keyContent = @'
+      {{ windows_ad_openssh_key_gpo_public_key }}
+      '@
+      $targetComputers = @(
+      {% for computer in windows_ad_openssh_key_gpo_target_computer_names %}
+        '{{ computer | replace("'", "''") }}'
+      {% endfor %}
+      )
+      $linkTargets = @(
+      {% for target in windows_ad_openssh_key_gpo_link_targets %}
+        '{{ target | replace("'", "''") }}'
+      {% endfor %}
+      )
+      $changed = $false
+      $domainRoot = (($domain -split '\.') | ForEach-Object { "DC=$($_)" }) -join ','
+      $gpo = Get-GPO -Name $gpoName -Domain $domain -Server $server -ErrorAction SilentlyContinue
+      if (-not $gpo) {
+        $gpo = New-GPO -Name $gpoName -Domain $domain -Server $server -Comment $comment
+        $changed = $true
+      }
+      $gpoDn = "CN={$($gpo.Id.ToString().ToUpper())},CN=Policies,CN=System,$domainRoot"
+      $gpoDirectoryObject = Get-ADObject -Identity $gpoDn -Server $server -Properties description
+      if ([string]$gpoDirectoryObject.description -ne $comment) {
+        Set-ADObject -Identity $gpoDn -Server $server -Replace @{ description=$comment }
+        $changed = $true
+      }
+
+      $policyPath = "C:\Windows\SYSVOL\domain\Policies\{$($gpo.Id.ToString().ToUpper())}"
+      $startupPath = Join-Path $policyPath 'Machine\Scripts\Startup'
+      New-Item -Path $startupPath -ItemType Directory -Force | Out-Null
+      $keyPath = Join-Path $policyPath "Machine\Scripts\Startup\$keyFileName"
+      $scriptPath = Join-Path $startupPath 'Infra-OpenSSH-Admin-Key.cmd'
+      $scriptsIniPath = Join-Path $policyPath 'Machine\Scripts\scripts.ini'
+      $taskDirectory = Join-Path $policyPath 'Machine\Preferences\ScheduledTasks'
+      $taskPath = Join-Path $taskDirectory 'ScheduledTasks.xml'
+      $keyText = $keyContent.Trim() + "`r`n"
+      $sourceRoot = "\\$server\SYSVOL\$domain\Policies\{$($gpo.Id.ToString().ToUpper())}\Machine\Scripts\Startup"
+      $scriptText = @"
+      @echo off
+      setlocal
+      set "source=$sourceRoot\$keyFileName"
+      set "directory=$localDirectory"
+      set "destination=$localDirectory\$keyFileName"
+      if not exist "%directory%" mkdir "%directory%"
+      copy /Y "%source%" "%destination%" >nul
+      if errorlevel 1 exit /b 1
+      exit /b 0
+      "@ -replace "(?m)^      ", ''
+      $scriptsIni = "[Startup]`r`n0CmdLine=Infra-OpenSSH-Admin-Key.cmd`r`n0Parameters=`r`n"
+      $taskSource = "$sourceRoot\Infra-OpenSSH-Admin-Key.cmd"
+      $taskXml = @"
+      <?xml version="1.0" encoding="utf-8"?>
+      <ScheduledTasks clsid="{CC63F200-7309-4ba0-B154-A71CD118DBCC}" disabled="0">
+        <TaskV2 clsid="{D8896631-B747-47a7-84A6-C155337F3BC8}" name="Infra-OpenSSH-Key-Delivery" image="2" changed="2026-08-16-01" uid="{6B5B8E2D-7C83-46A0-9A08-42B0F8C5F1D7}" userContext="0" removePolicy="0" desc="Deliver the infrastructure OpenSSH public key.">
+          <Properties action="U" name="Infra-OpenSSH-Key-Delivery" runAs="NT AUTHORITY\SYSTEM" logonType="Service Account">
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <RegistrationInfo><Author>infra-ansible</Author><Description>Deliver the infrastructure OpenSSH public key.</Description></RegistrationInfo>
+              <Triggers><RegistrationTrigger><Enabled>true</Enabled></RegistrationTrigger><BootTrigger><Enabled>true</Enabled></BootTrigger></Triggers>
+              <Principals><Principal id="Author"><UserId>S-1-5-18</UserId><RunLevel>HighestAvailable</RunLevel></Principal></Principals>
+              <Settings><MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy><StartWhenAvailable>true</StartWhenAvailable><AllowStartOnDemand>true</AllowStartOnDemand><Enabled>true</Enabled><ExecutionTimeLimit>PT5M</ExecutionTimeLimit></Settings>
+              <Actions Context="Author"><Exec><Command>%ComSpec%</Command><Arguments>/c ""$taskSource""</Arguments><WorkingDirectory>%SystemRoot%\System32</WorkingDirectory></Exec></Actions>
+            </Task>
+          </Properties>
+        </TaskV2>
+      </ScheduledTasks>
+      "@ -replace "(?m)^      ", ''
+
+      if (-not (Test-Path $keyPath) -or [IO.File]::ReadAllText($keyPath) -ne $keyText) {
+        [IO.File]::WriteAllText($keyPath, $keyText, [Text.Encoding]::ASCII)
+        $changed = $true
+      }
+      if (-not (Test-Path $scriptPath) -or [IO.File]::ReadAllText($scriptPath) -ne $scriptText) {
+        [IO.File]::WriteAllText($scriptPath, $scriptText, [Text.Encoding]::ASCII)
+        $changed = $true
+      }
+      if (-not (Test-Path $scriptsIniPath) -or [IO.File]::ReadAllText($scriptsIniPath) -ne $scriptsIni) {
+        [IO.File]::WriteAllText($scriptsIniPath, $scriptsIni, [Text.Encoding]::ASCII)
+        $changed = $true
+      }
+      if (-not (Test-Path $taskDirectory)) { New-Item -Path $taskDirectory -ItemType Directory -Force | Out-Null }
+      if (-not (Test-Path $taskPath) -or [IO.File]::ReadAllText($taskPath) -ne $taskXml) {
+        [IO.File]::WriteAllText($taskPath, $taskXml, (New-Object System.Text.UTF8Encoding($true)))
+        $changed = $true
+      }
+
+      $machineExtensions = '[{42B5FAAE-6536-11D2-AE5A-0000F87571E3}{40B6664F-4972-11D1-A7CA-0000F87571E3}][{AADCED64-746C-4633-A97C-D61349046527}{CAB54552-DEEA-4691-817E-ED4A4D1AFC72}]'
+      $gpoObject = Get-ADObject -Identity $gpoDn -Server $server -Properties gPCMachineExtensionNames,versionNumber
+      $gptPath = Join-Path $policyPath 'GPT.INI'
+      $currentVersion = 0
+      if (Test-Path $gptPath) {
+        foreach ($line in Get-Content $gptPath) {
+          if ($line -match '^Version=(\d+)$') { $currentVersion = [int]$matches[1] }
+        }
+      }
+      if ([string]$gpoObject.gPCMachineExtensionNames -ne $machineExtensions -or $changed) {
+        $userVersion = [int][Math]::Floor($currentVersion / 65536)
+        $computerVersion = [int]($currentVersion - ($userVersion * 65536))
+        $newVersion = [int](($userVersion * 65536) + [Math]::Max($computerVersion + 1, 1))
+        @('[General]', "Version=$newVersion", "displayName=$gpoName", '') | Set-Content $gptPath -Encoding ASCII
+        Set-ADObject -Identity $gpoDn -Server $server -Replace @{ gPCMachineExtensionNames=$machineExtensions; versionNumber=$newVersion }
+        $changed = $true
+      }
+
+      foreach ($target in $targetComputers) {
+        $computer = Get-ADComputer -Identity $target -Server $server
+        Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName $computer.Name -TargetType Computer -PermissionLevel GpoApply -Replace
+      }
+      $permissions = @(Get-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -All)
+      $authenticated = $permissions | Where-Object { $_.Trustee.Name -eq 'Authenticated Users' }
+      $authenticatedLevel = if ('{{ windows_ad_openssh_key_gpo_apply_to_authenticated_users | bool | string }}' -eq 'True') { 'GpoApply' } else { 'GpoRead' }
+      if (-not $authenticated -or $authenticated.Permission.ToString() -ne $authenticatedLevel) {
+        Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel $authenticatedLevel -Replace
+        $changed = $true
+      }
+
+      if ('{{ windows_ad_openssh_key_gpo_prune_computer_permissions | bool | string }}' -eq 'True') {
+        $targetSids = @($targetComputers | ForEach-Object { (Get-ADComputer -Identity $_ -Server $server).SID.Value })
+        foreach ($permission in @($permissions | Where-Object { $_.Trustee.Sid })) {
+          $sid = $permission.Trustee.Sid.Value
+          if ($sid -and $sid -notin $targetSids -and $sid -notin @('S-1-5-11', 'S-1-5-10')) {
+            $knownComputer = Get-ADComputer -Filter "SID -eq '$sid'" -Server $server -ErrorAction SilentlyContinue
+            if ($knownComputer) {
+              Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName $knownComputer.Name -TargetType Computer -PermissionLevel None -Replace
+              $changed = $true
+            }
+          }
+        }
+      }
+
+      foreach ($linkTarget in $linkTargets) {
+        $container = Get-ADObject -Identity $linkTarget -Server $server -Properties gPLink
+        $gpoLink = "{$($gpo.Id.ToString().ToUpper())}"
+        if ([string]$container.gPLink -notmatch [regex]::Escape($gpoLink)) {
+          New-GPLink -Guid $gpo.Id -Target $linkTarget -LinkEnabled Yes -Enforced No -Domain $domain -Server $server | Out-Null
+          $changed = $true
+        }
+      }
+
+      $Ansible.Changed = $changed
+      [pscustomobject]@{ GpoName=$gpoName; GpoId=$gpo.Id; Targets=$targetComputers; Links=$linkTargets; KeyFile=$keyFileName } | ConvertTo-Json -Compress
+  register: windows_ad_openssh_key_gpo_result
+
+- name: Show OpenSSH key GPO result
+  ansible.builtin.debug:
+    var: windows_ad_openssh_key_gpo_result.output
+  changed_when: false

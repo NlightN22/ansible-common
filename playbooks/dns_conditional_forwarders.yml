@@ -1,0 +1,86 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ target_group | mandatory }}"
+
+- name: Configure AD DNS conditional forwarders
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  pre_tasks:
+    - name: Load selected DNS model
+      ansible.builtin.include_vars:
+        file: >-
+          {{ inventory_env_dir | default(infrastructure_default_inventory_env_dir)
+             }}/models/dns/{{ dns_model_id | mandatory }}.yml
+
+  tasks:
+    - name: Validate conditional forwarder inventory data
+      ansible.builtin.assert:
+        that:
+          - dns_topology.conditional_forwarders is defined
+        fail_msg: "The selected DNS model must define conditional forwarders."
+
+    - name: Configure AD-integrated DNS conditional forwarders
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $changed = $false
+        $results = @()
+
+        $forwarders = ConvertFrom-Json @'
+        {{ dns_topology.conditional_forwarders | to_json }}
+        '@
+
+        foreach ($forwarder in $forwarders) {
+          $zoneName = [string]$forwarder.zone
+          $desiredMasters = @($forwarder.master_servers | ForEach-Object { [string]$_ })
+          $current = Get-DnsServerZone -Name $zoneName -ErrorAction SilentlyContinue
+
+          if ($null -eq $current) {
+            Add-DnsServerConditionalForwarderZone `
+              -Name $zoneName `
+              -MasterServers $desiredMasters `
+              -ReplicationScope Forest
+            $changed = $true
+          } else {
+            $currentMasters = @($current.MasterServers | ForEach-Object { [string]$_ })
+            $missing = @($desiredMasters | Where-Object { $_ -notin $currentMasters })
+            $extra = @($currentMasters | Where-Object { $_ -notin $desiredMasters })
+
+            if ($missing.Count -gt 0 -or $extra.Count -gt 0) {
+              Set-DnsServerConditionalForwarderZone `
+                -Name $zoneName `
+                -MasterServers $desiredMasters
+              $changed = $true
+            }
+
+            if (-not $current.IsDsIntegrated) {
+              Set-DnsServerConditionalForwarderZone `
+                -Name $zoneName `
+                -ReplicationScope Forest
+              $changed = $true
+            }
+          }
+
+          $updated = Get-DnsServerZone -Name $zoneName
+          $results += [PSCustomObject]@{
+            Zone = $updated.ZoneName
+            MasterServers = @($updated.MasterServers | ForEach-Object { [string]$_ })
+            IsDsIntegrated = [bool]$updated.IsDsIntegrated
+            ReplicationScope = [string]$updated.ReplicationScope
+          }
+        }
+
+        [PSCustomObject]@{
+          Changed = $changed
+          Forwarders = $results
+        } | ConvertTo-Json -Depth 5 -Compress
+      register: dns_forwarders_apply
+      changed_when: (dns_forwarders_apply.stdout | from_json).Changed | bool
+
+    - name: Show configured DNS conditional forwarders
+      ansible.builtin.debug:
+        var: dns_forwarders_apply.stdout
+      changed_when: false

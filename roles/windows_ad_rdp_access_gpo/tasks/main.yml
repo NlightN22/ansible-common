@@ -1,0 +1,130 @@
+---
+- name: Validate RDP access GPO targets
+  ansible.builtin.assert:
+    that:
+      - windows_ad_rdp_access_gpo_targets | length > 0
+      - item.gpo_name is defined
+      - item.computer_name is defined
+      - item.acl_group_name is defined
+  loop: "{{ windows_ad_rdp_access_gpo_targets }}"
+  loop_control:
+    label: "{{ item.gpo_name | default('undefined') }}"
+
+- name: Ensure target-specific RDP access GPOs
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module ActiveDirectory
+      Import-Module GroupPolicy
+
+      $domain = '{{ windows_ad_rdp_access_gpo_domain }}'
+      $server = '{{ windows_ad_rdp_access_gpo_server }}'
+      $linkTarget = '{{ windows_ad_rdp_access_gpo_link_target }}'
+      $gpoName = '{{ item.gpo_name | replace("'", "''") }}'
+      $computerName = '{{ item.computer_name | replace("'", "''") }}'
+      $aclGroupName = '{{ item.acl_group_name | replace("'", "''") }}'
+      $allGroupName = '{{ item.all_group_name | default("ACL_RDP_ALL") | replace("'", "''") }}'
+      $securityExtension = '[{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]'
+      $domainRoot = ($domain -split '\.' | ForEach-Object { "DC=$($_)" }) -join ','
+      $changed = $false
+
+      $computer = Get-ADComputer -Identity $computerName -Server $server
+      $aclGroup = Get-ADGroup -Identity $aclGroupName -Server $server
+      $allGroup = Get-ADGroup -Identity $allGroupName -Server $server
+      $gpo = Get-GPO -Name $gpoName -Domain $domain -Server $server -ErrorAction SilentlyContinue
+      if (-not $gpo) {
+        $gpo = New-GPO -Name $gpoName -Domain $domain -Server $server -Comment 'Managed by infra-ansible.'
+        $changed = $true
+      }
+
+      $policyPath = "C:\Windows\SYSVOL\domain\Policies\{$($gpo.Id.ToString().ToUpper())}"
+      $securityPath = Join-Path $policyPath 'Machine\Microsoft\Windows NT\SecEdit'
+      New-Item -Path $securityPath -ItemType Directory -Force | Out-Null
+      $templatePath = Join-Path $securityPath 'GptTmpl.inf'
+      $template = @"
+      [Unicode]
+      Unicode=yes
+      [Version]
+      signature="`$CHICAGO`$"
+      Revision=1
+      [Group Membership]
+      *S-1-5-32-555__Members = *$($aclGroup.SID.Value),*$($allGroup.SID.Value)
+
+      "@ -replace "(?m)^      ", ''
+      $currentTemplate = if (Test-Path $templatePath) { Get-Content -Path $templatePath -Raw } else { '' }
+      $normalizedCurrentTemplate = ($currentTemplate -replace "`r`n", "`n").Trim()
+      $normalizedTemplate = ($template -replace "`r`n", "`n").Trim()
+      if ($normalizedCurrentTemplate -ne $normalizedTemplate) {
+        $template | Set-Content -Path $templatePath -Encoding Unicode
+        $changed = $true
+      }
+
+      $gptPath = Join-Path $policyPath 'GPT.INI'
+      $gpt = @{}
+      if (Test-Path $gptPath) {
+        foreach ($line in Get-Content $gptPath) {
+          if ($line -match '^([^=]+)=(.*)$') { $gpt[$matches[1]] = $matches[2] }
+        }
+      }
+      $currentVersion = 0
+      if ($gpt.ContainsKey('Version')) { [int]::TryParse($gpt['Version'], [ref]$currentVersion) | Out-Null }
+      $gpoDn = "CN={$($gpo.Id.ToString().ToUpper())},CN=Policies,CN=System,$domainRoot"
+      $gpoObject = Get-ADObject -Identity $gpoDn -Server $server -Properties gPCMachineExtensionNames,versionNumber
+      # Group Policy stores UserVersion in the high 16 bits and
+      # ComputerVersion in the low 16 bits of versionNumber/GPT.INI Version.
+      $userVersion = [int]([math]::Floor($currentVersion / 65536))
+      $computerVersion = [int]($currentVersion - ($userVersion * 65536))
+      $newVersion = [int](($userVersion * 65536) + $computerVersion)
+      $extensionChanged = $gpoObject.gPCMachineExtensionNames -ne $securityExtension
+      $versionChanged = [int]$gpoObject.versionNumber -ne $newVersion
+      $templateChanged = $normalizedCurrentTemplate -ne $normalizedTemplate
+      if ($templateChanged -or $extensionChanged -or $versionChanged -or $computerVersion -eq 0) {
+        $newVersion = [int](($userVersion * 65536) + [Math]::Max($computerVersion + 1, 1))
+        @("[General]", "Version=$newVersion", "displayName=$gpoName", '') |
+          Set-Content -Path $gptPath -Encoding ASCII
+        Set-ADObject -Identity $gpoDn -Server $server -Replace @{
+          gPCMachineExtensionNames = $securityExtension
+          versionNumber = $newVersion
+        }
+        $changed = $true
+      }
+
+      $permissions = @(Get-GPPermission -Name $gpoName -Domain $domain -Server $server -All)
+      $computerPermission = $permissions | Where-Object { $_.Trustee.Name -eq "$computerName`$" }
+      if (-not $computerPermission -or $computerPermission.Permission.ToString() -ne 'GpoApply') {
+        Set-GPPermission -Name $gpoName -Domain $domain -Server $server -TargetName "$computerName`$" -TargetType Computer -PermissionLevel GpoApply -Replace
+        $changed = $true
+      }
+      $authenticatedPermission = $permissions | Where-Object { $_.Trustee.Name -eq 'Authenticated Users' }
+      if (-not $authenticatedPermission -or $authenticatedPermission.Permission.ToString() -ne 'GpoRead') {
+        Set-GPPermission -Name $gpoName -Domain $domain -Server $server -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel GpoRead -Replace
+        $changed = $true
+      }
+
+      $ou = Get-ADOrganizationalUnit -Identity $linkTarget -Server $server -Properties gPLink
+      $gpoLink = "{$($gpo.Id.ToString().ToUpper())}"
+      if ([string]$ou.gPLink -notmatch [regex]::Escape($gpoLink)) {
+        New-GPLink -Guid $gpo.Id -Target $linkTarget -LinkEnabled Yes -Enforced No -Domain $domain -Server $server | Out-Null
+        $changed = $true
+      }
+
+      $Ansible.Changed = $changed
+
+      [pscustomobject]@{
+        GpoName = $gpoName
+        GpoId = $gpo.Id
+        Computer = $computer.Name
+        AclGroup = $aclGroup.Name
+        AllGroup = $allGroup.Name
+        Version = $newVersion
+        LinkTarget = $linkTarget
+      } | ConvertTo-Json -Compress
+  loop: "{{ windows_ad_rdp_access_gpo_targets }}"
+  loop_control:
+    label: "{{ item.gpo_name }} -> {{ item.computer_name }}"
+  register: windows_ad_rdp_access_gpo_result
+
+- name: Show RDP access GPO results
+  ansible.builtin.debug:
+    var: windows_ad_rdp_access_gpo_result.results
+  changed_when: false

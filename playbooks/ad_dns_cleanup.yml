@@ -1,0 +1,164 @@
+---
+- name: Build AD DNS cleanup scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add hub DC to AD DNS cleanup scope
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups:
+          - ad_dns_cleanup_scope
+      changed_when: false
+
+    - name: Add branch DCs to AD DNS cleanup scope
+      ansible.builtin.add_host:
+        name: "{{ item.dc_host }}"
+        groups:
+          - ad_dns_cleanup_scope
+      loop: "{{ ad_replication_topology.branches }}"
+      changed_when: false
+
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_dns_cleanup_scope
+
+- name: Clean AD-integrated DNS A records on domain controllers
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_dns_cleanup_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  pre_tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Set AD DNS cleanup variables
+      ansible.builtin.set_fact:
+        ad_dns_cleanup_records: >-
+          {{ (ad_replication_topology.audit.dns_records | default([])) + [
+            {
+              'zone_name': ad_replication_topology.domain_dns_name,
+              'name': '@',
+              'desired_addresses': ad_replication_topology.audit.sysvol_domain_apex.expected_addresses | default([])
+            }
+          ] }}
+
+  tasks:
+    - name: Validate AD DNS cleanup model
+      ansible.builtin.assert:
+        that:
+          - ad_dns_cleanup_records | length > 0
+          - ad_dns_cleanup_records | map(attribute='zone_name') | select('defined') | list | length == ad_dns_cleanup_records | length
+          - ad_dns_cleanup_records | map(attribute='name') | select('defined') | list | length == ad_dns_cleanup_records | length
+          - ad_dns_cleanup_records | map(attribute='desired_addresses') | select('defined') | list | length == ad_dns_cleanup_records | length
+        fail_msg: "AD DNS cleanup records are incomplete."
+
+    - name: Clean AD DNS A records and caches
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module DnsServer -ErrorAction Stop
+
+        $records = ConvertFrom-Json @'
+        {{ ad_dns_cleanup_records | to_json }}
+        '@
+
+        $changed = $false
+        $results = @()
+
+        foreach ($recordSet in @($records)) {
+          $zoneName = [string]$recordSet.zone_name
+          $recordName = [string]$recordSet.name
+          $desiredAddresses = @(
+            @($recordSet.desired_addresses) |
+              ForEach-Object { [string]$_ } |
+              Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+              Sort-Object -Unique
+          )
+
+          $beforeRecords = if ($recordName -eq '@') {
+            @(Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+              Where-Object HostName -eq '@')
+          } else {
+            @(Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue)
+          }
+          $before = @(
+            $beforeRecords |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+              Sort-Object -Unique
+          )
+
+          foreach ($record in @($beforeRecords)) {
+            $address = $record.RecordData.IPv4Address.IPAddressToString
+            if ($address -notin $desiredAddresses) {
+              Remove-DnsServerResourceRecord -ZoneName $zoneName -InputObject $record -Force
+              $changed = $true
+            }
+          }
+
+          $currentRecords = if ($recordName -eq '@') {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+                Where-Object HostName -eq '@'
+          } else {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue
+          }
+          $current = @(
+            $currentRecords |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+              Sort-Object -Unique
+          )
+
+          foreach ($address in @($desiredAddresses)) {
+            if ($address -notin $current) {
+              Add-DnsServerResourceRecordA -ZoneName $zoneName -Name $recordName -IPv4Address $address -TimeToLive 01:00:00
+              $changed = $true
+            }
+          }
+
+          Clear-DnsServerCache -Force
+          Clear-DnsClientCache
+
+          $afterRecords = if ($recordName -eq '@') {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+                Where-Object HostName -eq '@'
+          } else {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue
+          }
+          $after = @(
+            $afterRecords |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+              Sort-Object -Unique
+          )
+
+          $results += [pscustomobject]@{
+            ZoneName = $zoneName
+            Name = $recordName
+            DesiredAddresses = $desiredAddresses
+            BeforeAddresses = $before
+            AfterAddresses = $after
+          }
+        }
+
+        [pscustomobject]@{
+          Changed = $changed
+          Hostname = $env:COMPUTERNAME
+          Records = $results
+        } | ConvertTo-Json -Compress -Depth 6
+      register: ad_dns_cleanup
+      changed_when: (ad_dns_cleanup.stdout | from_json).Changed | bool
+
+    - name: Show AD DNS cleanup result
+      ansible.builtin.debug:
+        var: ad_dns_cleanup.stdout
+      changed_when: false

@@ -1,0 +1,53 @@
+---
+- name: Validate Windows loopback adapter inventory data
+  ansible.builtin.assert:
+    that:
+      - windows_loopback_adapters | map(attribute='interface_alias') | select('defined') | list | length == windows_loopback_adapters | length
+      - windows_loopback_adapters | map(attribute='devcon_path') | select('defined') | list | length == windows_loopback_adapters | length
+    fail_msg: "Windows loopback adapter inventory data is incomplete for {{ inventory_hostname }}."
+
+- name: Ensure Windows KM-TEST loopback adapters exist
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $adapters = ConvertFrom-Json @'
+    {{ windows_loopback_adapters | to_json }}
+    '@
+    $changed = $false
+    foreach ($item in @($adapters)) {
+      $name = [string]$item.interface_alias
+      $existing = Get-NetAdapter -Name $name -ErrorAction SilentlyContinue
+      if ($existing) {
+        if ($existing.InterfaceDescription -ne 'Microsoft KM-TEST Loopback Adapter') {
+          throw "Interface $name exists but is not a Microsoft KM-TEST Loopback Adapter."
+        }
+        continue
+      }
+      $devconPath = [string]$item.devcon_path
+      if (-not (Test-Path -LiteralPath $devconPath)) {
+        throw "DevCon was not found at $devconPath; install the Windows device console before applying loopback adapters."
+      }
+      $existingIds = @(
+        Get-NetAdapter |
+          Where-Object InterfaceDescription -eq 'Microsoft KM-TEST Loopback Adapter' |
+          Select-Object -ExpandProperty PnPDeviceID
+      )
+      & $devconPath install "$env:windir\INF\netloop.inf" '*MSLOOP' | Out-String | Write-Verbose
+      $newAdapter = $null
+      for ($attempt = 1; $attempt -le 30 -and -not $newAdapter; $attempt++) {
+        Start-Sleep -Seconds 1
+        $newAdapter = Get-NetAdapter |
+          Where-Object {
+            $_.InterfaceDescription -eq 'Microsoft KM-TEST Loopback Adapter' -and
+            $_.PnPDeviceID -notin $existingIds
+          } |
+          Select-Object -First 1
+      }
+      if (-not $newAdapter) {
+        throw "The new KM-TEST loopback adapter was not detected after DevCon installation."
+      }
+      Rename-NetAdapter -Name $newAdapter.Name -NewName $name -ErrorAction Stop
+      $changed = $true
+    }
+    [pscustomobject]@{ Changed = $changed } | ConvertTo-Json -Compress
+  register: windows_loopback_adapter_apply
+  changed_when: (windows_loopback_adapter_apply.stdout | from_json).Changed | bool

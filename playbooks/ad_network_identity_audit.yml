@@ -1,0 +1,315 @@
+---
+- name: Build AD network identity audit scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+  tasks:
+    - name: Load selected AD model for network identity audit
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add hub controller to network identity audit scope
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups: ad_network_identity_audit_scope
+      changed_when: false
+
+    - name: Add primary branch controllers to network identity audit scope
+      ansible.builtin.add_host:
+        name: "{{ item.dc_host }}"
+        groups: ad_network_identity_audit_scope
+      loop: "{{ ad_replication_topology.branches }}"
+      changed_when: false
+
+    - name: Add additional branch controllers to network identity audit scope
+      ansible.builtin.add_host:
+        name: "{{ item.1 }}"
+        groups: ad_network_identity_audit_scope
+      loop: "{{ ad_replication_topology.branches | subelements('additional_dc_hosts', skip_missing=True) }}"
+      changed_when: false
+
+- name: Resolve management access for AD network identity audit
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_network_identity_audit_scope
+
+- name: Audit AD controller network identity
+  hosts: "{{ management_resolver_runtime_group | default('resolved_management') }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  pre_tasks:
+    - name: Load selected AD model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Load selected DNS model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/dns/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Select controller network identity policy
+      ansible.builtin.set_fact:
+        ad_network_identity_policy: >-
+          {{ ad_replication_topology.network_identity.dc_hosts[inventory_hostname]
+             | default({})
+             | combine({'disable_ipv6': ad_replication_topology.network_identity.disable_ipv6}) }}
+        ad_dns_client_servers: >-
+          {{ dns_topology.dc_hosts[inventory_hostname].client_dns_servers | default([]) }}
+
+    - name: Require a network identity policy for every controller
+      ansible.builtin.assert:
+        that:
+          - ad_replication_topology.network_identity is defined
+          - dns_topology.dc_hosts is defined
+          - ad_network_identity_policy | length > 0
+          - ad_dns_client_servers | length > 0
+          - ad_network_identity_policy.allowed_interfaces is defined
+          - ad_network_identity_policy.dns_publish_addresses is defined
+          - ad_network_identity_policy.disable_ipv6 is defined
+        fail_msg: >-
+          AD network identity policy is missing or incomplete for
+          {{ inventory_hostname }} in model {{ ad_model_id }}.
+
+  tasks:
+    - name: Collect local Windows network identity state
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $policy = ConvertFrom-Json @'
+        {{ ad_network_identity_policy | to_json }}
+        '@
+        $modelDnsServers = ConvertFrom-Json -InputObject '{{ ad_dns_client_servers | to_json }}'
+        $domain = '{{ ad_replication_topology.domain_dns_name }}'
+        $dcName = '{{ inventory_hostname }}'
+        $recordName = ($dcName -split '\.')[0]
+
+        function Normalize-AddressList {
+          param([object[]]$Values)
+          @($Values | ForEach-Object { [string]$_ } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+            Sort-Object -Unique)
+        }
+
+        $allowedInterfaces = @($policy.allowed_interfaces)
+        $allowedAliases = @(Normalize-AddressList @($allowedInterfaces | ForEach-Object { $_.alias }))
+        $allowedAddresses = @{}
+        $allowedDns = @{}
+        $allowedRegister = @{}
+        $allowedDefaultRoute = @{}
+        $allowedGateways = @{}
+        foreach ($item in $allowedInterfaces) {
+          $alias = [string]$item.alias
+          $allowedAddresses[$alias] = @(Normalize-AddressList @(
+            $item.ipv4_addresses
+            $item.ipv6_addresses
+          ))
+          $allowedDns[$alias] = if ([bool]$item.dns_client) {
+            @(Normalize-AddressList @($modelDnsServers))
+          } else {
+            @()
+          }
+          $allowedRegister[$alias] = [bool]$item.register_dns
+          $allowedDefaultRoute[$alias] = [bool]$item.default_route_allowed
+          $allowedGateways[$alias] = @(Normalize-AddressList @($item.allowed_gateways))
+        }
+
+        function AddressListsMatch {
+          param(
+            [object[]]$Reference,
+            [object[]]$Difference
+          )
+
+          $referenceValues = @(Normalize-AddressList $Reference)
+          $differenceValues = @(Normalize-AddressList $Difference)
+          if ($referenceValues.Count -eq 0 -and $differenceValues.Count -eq 0) {
+            return $true
+          }
+          if ($referenceValues.Count -eq 0 -or $differenceValues.Count -eq 0) {
+            return $false
+          }
+          return (@(Compare-Object -ReferenceObject $referenceValues -DifferenceObject $differenceValues).Count -eq 0)
+        }
+
+        $adapters = @(
+          Get-NetAdapter -IncludeHidden -ErrorAction Stop |
+            Select-Object Name,InterfaceAlias,ifIndex,Status,MediaType,Virtual
+        )
+        $ipAddresses = @(
+          Get-NetIPAddress -AddressFamily IPv4,IPv6 -ErrorAction Stop |
+            Select-Object IPAddress,AddressFamily,PrefixLength,InterfaceAlias,InterfaceIndex,SkipAsSource,AddressState
+        )
+        $ipInterfaces = @(
+          Get-NetIPInterface -AddressFamily IPv4,IPv6 -ErrorAction Stop |
+            Select-Object InterfaceAlias,InterfaceIndex,AddressFamily,ConnectionState,Dhcp,RouterDiscovery,InterfaceMetric
+        )
+        $dnsClients = @(
+          Get-DnsClient -ErrorAction Stop |
+            Select-Object InterfaceAlias,InterfaceIndex,ConnectionSpecificSuffix,RegisterThisConnectionsAddress,UseSuffixWhenRegistering
+        )
+        $dnsServers = @(
+          Get-DnsClientServerAddress -AddressFamily IPv4,IPv6 -ErrorAction Stop |
+            Select-Object InterfaceAlias,InterfaceIndex,AddressFamily,ServerAddresses
+        )
+        $ipv6Bindings = @(
+          foreach ($adapter in @($adapters)) {
+            Get-NetAdapterBinding -Name $adapter.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue |
+              Select-Object @{Name='InterfaceAlias';Expression={$adapter.InterfaceAlias}},Enabled,ComponentID
+          }
+        )
+        $routes = @(
+          Get-NetRoute -AddressFamily IPv4,IPv6 -ErrorAction Stop |
+            Where-Object { $_.DestinationPrefix -in @('0.0.0.0/0','::/0') } |
+            Select-Object DestinationPrefix,NextHop,InterfaceAlias,InterfaceIndex,RouteMetric,PolicyStore,State
+        )
+        $dnsServersByAlias = @{}
+        foreach ($serverSet in @($dnsServers)) {
+          $alias = [string]$serverSet.InterfaceAlias
+          if (-not $dnsServersByAlias.ContainsKey($alias)) {
+            $dnsServersByAlias[$alias] = @()
+          }
+          $dnsServersByAlias[$alias] += @($serverSet.ServerAddresses)
+        }
+
+        $liveUpAliases = @($adapters | Where-Object Status -eq 'Up' | ForEach-Object { [string]$_.InterfaceAlias })
+        $issues = [System.Collections.Generic.List[object]]::new()
+        function Add-Issue {
+          param([string]$Type,[string]$InterfaceAlias,[string]$Value,[string]$Expected)
+          $issues.Add([PSCustomObject]@{
+            Type = $Type
+            InterfaceAlias = $InterfaceAlias
+            Value = $Value
+            Expected = $Expected
+          })
+        }
+
+        if ([bool]$policy.disable_ipv6) {
+          foreach ($binding in @($ipv6Bindings | Where-Object Enabled)) {
+            Add-Issue 'Ipv6BindingEnabled' ([string]$binding.InterfaceAlias) 'Enabled' 'Disabled'
+          }
+        }
+
+        foreach ($adapter in @($adapters | Where-Object Status -eq 'Up')) {
+          $alias = [string]$adapter.InterfaceAlias
+          if ($alias -notin $allowedAliases) {
+            $addresses = @($ipAddresses | Where-Object InterfaceIndex -eq $adapter.ifIndex | ForEach-Object { $_.IPAddress })
+            if ($addresses.Count -gt 0) {
+              Add-Issue 'UnexpectedUpInterface' $alias ($addresses -join ',') ($allowedAliases -join ',')
+            }
+          }
+        }
+
+        foreach ($address in @($ipAddresses | Where-Object { $_.InterfaceAlias -in $liveUpAliases })) {
+          $alias = [string]$address.InterfaceAlias
+          if ($alias -notin $allowedAliases) {
+            Add-Issue 'AddressOnUnexpectedInterface' $alias ([string]$address.IPAddress) 'none'
+          } elseif ([string]$address.IPAddress -notin @($allowedAddresses[$alias])) {
+            Add-Issue 'UnexpectedAddress' $alias ([string]$address.IPAddress) (@($allowedAddresses[$alias]) -join ',')
+          }
+        }
+
+        foreach ($alias in $allowedAliases) {
+          if ($alias -notin $liveUpAliases) {
+            Add-Issue 'AllowedInterfaceMissingOrDown' $alias '' 'Up'
+          }
+        }
+
+        foreach ($dnsClient in @($dnsClients | Where-Object InterfaceAlias -in $liveUpAliases)) {
+          $alias = [string]$dnsClient.InterfaceAlias
+          $actual = [bool]$dnsClient.RegisterThisConnectionsAddress
+          $expected = if ($allowedRegister.ContainsKey($alias)) { [bool]$allowedRegister[$alias] } else { $false }
+          if ($actual -ne $expected) {
+            Add-Issue 'RegisterThisConnectionsAddress' $alias ([string]$actual) ([string]$expected)
+          }
+        }
+
+        $netlogonRegistryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\Netlogon\Parameters'
+        $netlogonRegistry = Get-Item -LiteralPath $netlogonRegistryPath -ErrorAction Stop
+        $actualAvoidRegisterRecords = @()
+        $actualAvoidValue = $netlogonRegistry.GetValue('DnsAvoidRegisterRecords', $null)
+        if ($null -ne $actualAvoidValue) {
+          $actualAvoidRegisterRecords = @($actualAvoidValue | ForEach-Object { [string]$_ })
+        }
+        $expectedAvoidRegisterRecords = @()
+        if ($null -ne $policy.dns_avoid_register_records) {
+          $expectedAvoidRegisterRecords = @($policy.dns_avoid_register_records | ForEach-Object { [string]$_ })
+        }
+        if (-not (AddressListsMatch $expectedAvoidRegisterRecords $actualAvoidRegisterRecords)) {
+          Add-Issue 'DnsAvoidRegisterRecords' '' ($actualAvoidRegisterRecords -join ',') ($expectedAvoidRegisterRecords -join ',')
+        }
+
+        foreach ($alias in $liveUpAliases) {
+          $actual = @(Normalize-AddressList @($dnsServersByAlias[$alias]))
+          $expected = if ($allowedDns.ContainsKey($alias)) { @($allowedDns[$alias]) } else { @() }
+          if (-not (AddressListsMatch $expected $actual)) {
+            Add-Issue 'DnsServers' $alias ($actual -join ',') ($expected -join ',')
+          }
+        }
+
+        foreach ($route in @($routes)) {
+          $alias = [string]$route.InterfaceAlias
+          $nextHop = [string]$route.NextHop
+          $interfaceAllowed = $allowedDefaultRoute.ContainsKey($alias) -and [bool]$allowedDefaultRoute[$alias]
+          $gatewayAllowed = $interfaceAllowed -and (
+            @($allowedGateways[$alias]).Count -eq 0 -or $nextHop -in @($allowedGateways[$alias])
+          )
+          if (-not $gatewayAllowed) {
+            Add-Issue 'UnexpectedDefaultRoute' $alias "$($route.DestinationPrefix) via $nextHop" 'allowed interface and gateway'
+          }
+        }
+
+        $registryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters'
+        $publishValue = [string]((Get-ItemProperty -LiteralPath $registryPath -Name PublishAddresses -ErrorAction SilentlyContinue).PublishAddresses)
+        $published = @(Normalize-AddressList @($publishValue -split '[,;\s]+'))
+        $expectedPublished = @(Normalize-AddressList @($policy.dns_publish_addresses))
+        if (-not (AddressListsMatch $expectedPublished $published)) {
+          Add-Issue 'DnsPublishAddresses' '' ($published -join ',') ($expectedPublished -join ',')
+        }
+
+        $recordA = @(
+          Get-DnsServerResourceRecord -ZoneName $domain -Name $recordName -RRType A -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString }
+        )
+        $recordAAAA = @(
+          Get-DnsServerResourceRecord -ZoneName $domain -Name $recordName -RRType AAAA -ErrorAction SilentlyContinue |
+            ForEach-Object { $_.RecordData.IPv6Address.IPAddressToString }
+        )
+        $liveRecords = @(Normalize-AddressList @($recordA + $recordAAAA))
+        if (-not (AddressListsMatch $expectedPublished $liveRecords)) {
+          Add-Issue 'DcDnsRecords' "$recordName.$domain" ($liveRecords -join ',') ($expectedPublished -join ',')
+        }
+
+        [PSCustomObject]@{
+          Hostname = $dcName
+          Adapters = $adapters
+          IpAddresses = $ipAddresses
+          IpInterfaces = $ipInterfaces
+          DnsClients = $dnsClients
+          DnsAvoidRegisterRecords = $actualAvoidRegisterRecords
+          ExpectedDnsAvoidRegisterRecords = $expectedAvoidRegisterRecords
+          DnsServers = $dnsServers
+          Ipv6Bindings = $ipv6Bindings
+          DefaultRoutes = $routes
+          DnsPublishAddresses = $published
+          ExpectedDnsPublishAddresses = $expectedPublished
+          DcDnsRecords = $liveRecords
+          Issues = @($issues)
+        } | ConvertTo-Json -Depth 8
+      register: ad_network_identity_audit
+      changed_when: false
+
+    - name: Show AD network identity audit result
+      ansible.builtin.debug:
+        var: ad_network_identity_audit.stdout
+
+    - name: Validate AD network identity
+      ansible.builtin.assert:
+        that:
+          - ad_network_identity_audit.stdout | length > 0
+          - ((ad_network_identity_audit.stdout | from_json).Issues | default([]) | length) == 0
+        fail_msg: >-
+          AD network identity audit failed on {{ inventory_hostname }}.
+          Inspect the structured Issues list above.

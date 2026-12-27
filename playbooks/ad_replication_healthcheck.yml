@@ -1,0 +1,144 @@
+---
+- name: Collect AD runtime health from every selected domain controller
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_replication_audit_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  tasks:
+    - name: Collect PDC, secure channel, RPC, replication, and event state
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Continue'
+        Import-Module ActiveDirectory -ErrorAction Stop
+
+        $domain = '{{ windows_domain_dns_name }}'
+        $pdc = [string](Get-ADDomain).PDCEmulator
+        $pdcShortName = ($pdc -split '\.')[0]
+        $pdcNetbiosName = $pdcShortName.Substring(0, [Math]::Min(15, $pdcShortName.Length))
+        $isPdc = ($pdcNetbiosName -ieq $env:COMPUTERNAME)
+        $pdcDns = @(
+          Resolve-DnsName $pdc -Type A -ErrorAction SilentlyContinue |
+            Select-Object -ExpandProperty IPAddress
+        )
+        $ports = @(
+          135,389,445,464,3268,9389 |
+            ForEach-Object {
+              [PSCustomObject]@{
+                Port = $_
+                Open = [bool](Test-NetConnection $pdc -Port $_ -InformationLevel Quiet -WarningAction SilentlyContinue)
+              }
+            }
+        )
+        $showReplCsv = (& repadmin /showrepl localhost /csv 2>&1 | Out-String).Trim()
+        $showReplRows = @(
+          $showReplCsv |
+            ConvertFrom-Csv |
+            Where-Object { $_.showrepl_COLUMNS -eq 'showrepl_INFO' }
+        )
+        $showReplFailures = @(
+          $showReplRows |
+            Where-Object { [int]($_.'Number of Failures') -ne 0 } |
+            Select-Object 'Destination DSA','Source DSA','Naming Context',
+              'Number of Failures','Last Failure Time','Last Failure Status'
+        )
+        $scQuery = (& nltest /sc_query:$domain 2>&1 | Out-String).Trim()
+        $secureChannel = $scQuery -match 'Status\s*=\s*0\s+0x0\s+NERR_Success'
+        $dcdiag = (& dcdiag /test:Replications /test:Advertising /test:Services 2>&1 | Out-String).Trim()
+        $dcdiagFailures = @(
+          $dcdiag -split "`r?`n" |
+            Where-Object { $_ -match 'failed test|DsBindWithSpnEx\(\) failed|replication generated an error' } |
+            ForEach-Object { $_.Trim() }
+        )
+        $events3038 = @(
+          Get-WinEvent -FilterHashtable @{
+            LogName = 'Directory Service'
+            Id = 3038
+            StartTime = (Get-Date).AddHours(-24)
+          } -ErrorAction SilentlyContinue |
+            Select-Object TimeCreated,Id,Message
+        )
+        $services = @(
+          Get-Service -Name NTDS,Netlogon,DNS,DFSR -ErrorAction SilentlyContinue |
+            Select-Object Name,@{Name='Status';Expression={ $_.Status.ToString() }},StartType
+        )
+        [PSCustomObject]@{
+          Hostname = $env:COMPUTERNAME
+          Pdc = $pdc
+          IsPdc = $isPdc
+          PdcDnsAddresses = $pdcDns
+          PdcPorts = $ports
+          SecureChannel = $secureChannel
+          SecureChannelApplicable = (-not $isPdc)
+          SecureChannelHealthy = ($isPdc -or $secureChannel)
+          SecureChannelOutput = $scQuery
+          NetlogonSecureChannel = $scQuery
+          ShowReplFailures = $showReplFailures
+          DcdiagFailures = $dcdiagFailures
+          Services = $services
+          Events3038Count24h = $events3038.Count
+          Events3038 = $events3038
+        } | ConvertTo-Json -Depth 8
+      register: ad_runtime_healthcheck
+      changed_when: false
+
+    - name: Show AD runtime healthcheck result
+      ansible.builtin.debug:
+        var: ad_runtime_healthcheck.stdout
+
+    - name: Validate AD runtime healthcheck result
+      ansible.builtin.assert:
+        that:
+          - ad_runtime_healthcheck.stdout | length > 0
+          - ((ad_runtime_healthcheck.stdout | from_json).PdcDnsAddresses | length) > 0
+          - (((ad_runtime_healthcheck.stdout | from_json).PdcPorts | selectattr('Open', 'equalto', false) | list) | length) == 0
+          - (ad_runtime_healthcheck.stdout | from_json).SecureChannelHealthy | bool
+          - (((ad_runtime_healthcheck.stdout | from_json).ShowReplFailures | default([])) | length) == 0
+          - (((ad_runtime_healthcheck.stdout | from_json).DcdiagFailures | default([])) | length) == 0
+          - (((ad_runtime_healthcheck.stdout | from_json).Services | selectattr('Status', 'ne', 'Running') | list) | length) == 0
+          - ((ad_runtime_healthcheck.stdout | from_json).Events3038Count24h | int) == 0
+        fail_msg: >-
+          AD runtime healthcheck failed on {{ inventory_hostname }}. See the
+          structured result above for PDC, secure channel, RPC, replication,
+          service, dcdiag, and Directory Service 3038 details.
+
+- name: Collect centralized AD replication summary from the hub DC
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  tasks:
+    - name: Collect explicit all-DC replication summary
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Continue'
+        $summary = (& repadmin /replsummary * /bysrc /bydest 2>&1 | Out-String).Trim()
+        $operationalErrors = @(
+          $summary -split "`r?`n" |
+            Where-Object { $_ -match '^\s+\d+\s+-\s+\S+' } |
+            ForEach-Object { $_.Trim() }
+        )
+        [PSCustomObject]@{
+          Summary = $summary
+          OperationalErrors = $operationalErrors
+        } | ConvertTo-Json -Depth 6
+      register: ad_central_replication_summary
+      changed_when: false
+      when: inventory_hostname in (groups['ad_replication_hub_audit_scope'] | default([]))
+
+    - name: Show centralized AD replication summary
+      ansible.builtin.debug:
+        var: ad_central_replication_summary.stdout
+      when: inventory_hostname in (groups['ad_replication_hub_audit_scope'] | default([]))
+
+    - name: Validate centralized summary when strict mode is explicitly enabled
+      ansible.builtin.assert:
+        that:
+          - ad_central_replication_summary.stdout | length > 0
+          - (((ad_central_replication_summary.stdout | from_json).OperationalErrors | default([])) | length) == 0
+        fail_msg: >-
+          Centralized repadmin summary contains remote collection errors. The
+          local per-DC replication checks may still be healthy; inspect the
+          summary and RPC connectivity from the hub.
+      when:
+        - inventory_hostname in (groups['ad_replication_hub_audit_scope'] | default([]))
+        - ad_replication_summary_strict | default(false) | bool

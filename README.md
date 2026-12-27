@@ -37,6 +37,7 @@ This collection is intended to hold logic that can be reused by multiple Ansible
 - `playbooks/wireguard_openwrt_healthcheck.yml`: reusable WireGuard OpenWrt healthcheck playbook.
 - `playbooks/rdp_gateway_access_healthcheck.yml`: reusable RD Gateway access healthcheck playbook.
 - `playbooks/reverse_ssh_apply.yml`, `playbooks/reverse_ssh_bootstrap_command.yml`, `roles/reverse_ssh_hub_lease`, `roles/openwrt_reverse_ssh`, `scripts/openwrt/bootstrap-reverse-ssh`: model-driven OpenWrt reverse SSH recovery for hub and routers; see [usage](docs/reverse-ssh.md).
+- `playbooks/ad_*.yml`, `playbooks/dns_*.yml`, `playbooks/windows_interface_policies.yml`, `roles/windows_ad_*`: Windows domain controller AD, DNS, GPO, and network identity workflows; see [consumer wrappers](docs/consumer_projects.md#windows-domain-controller-wrappers).
 
 ## Consumer Project Usage
 

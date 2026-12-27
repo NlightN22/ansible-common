@@ -1,0 +1,43 @@
+---
+- name: Validate Windows DNS server publish address inventory data
+  ansible.builtin.assert:
+    that:
+      - windows_dns_publish_addresses | length > 0
+      - windows_dns_publish_addresses | select('string') | list | length == windows_dns_publish_addresses | length
+    fail_msg: "windows_dns_publish_addresses must be a non-empty string list for {{ inventory_hostname }}."
+
+- name: Apply Windows DNS server publish addresses
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    Import-Module DnsServer -ErrorAction Stop
+
+    $desiredAddresses = @(
+      ConvertFrom-Json -InputObject '{{ windows_dns_publish_addresses | to_json }}' |
+        ForEach-Object { [string]$_ } |
+        Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+        Sort-Object -Unique
+    )
+    $desiredValue = $desiredAddresses -join ' '
+    $registryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters'
+    $currentValue = [string]((Get-ItemProperty -LiteralPath $registryPath -Name PublishAddresses -ErrorAction SilentlyContinue).PublishAddresses)
+    $changed = $currentValue -ne $desiredValue
+
+    if ($changed) {
+      Set-ItemProperty -LiteralPath $registryPath -Name PublishAddresses -Type String -Value $desiredValue
+      Restart-Service -Name DNS -Force
+      Clear-DnsServerCache -Force -ErrorAction SilentlyContinue
+      Clear-DnsClientCache -ErrorAction SilentlyContinue
+    }
+
+    $updatedValue = [string]((Get-ItemProperty -LiteralPath $registryPath -Name PublishAddresses -ErrorAction Stop).PublishAddresses)
+    [pscustomobject]@{
+      Changed = $changed
+      PublishAddresses = $updatedValue
+    } | ConvertTo-Json -Compress
+  register: windows_dns_publish_addresses_apply
+  changed_when: (windows_dns_publish_addresses_apply.stdout | from_json).Changed | bool
+
+- name: Show Windows DNS server publish address result
+  ansible.builtin.debug:
+    var: windows_dns_publish_addresses_apply.stdout
+  changed_when: false

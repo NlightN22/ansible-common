@@ -1,0 +1,157 @@
+---
+- name: Build AD DNS allowlist repair scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+  tasks:
+    - name: Require explicit DNS allowlist repair confirmation
+      ansible.builtin.assert:
+        that:
+          - dns_allowlist_repair_confirmed | default(false) | bool
+        fail_msg: >-
+          DNS allowlist repair is mutating. Re-run with
+          -e dns_allowlist_repair_confirmed=true after reviewing the
+          read-only DNS allowlist report.
+
+    - name: Load selected AD model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add hub and branch DCs to DNS repair scope
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups: ad_dns_allowlist_repair_scope
+      loop: >-
+        {{ [ad_replication_topology.hub.dc_host]
+           + (ad_replication_topology.branches | map(attribute='dc_host') | list)
+           + (ad_replication_topology.branches | map(attribute='additional_dc_hosts')
+              | select('defined') | list | flatten) | unique }}
+      changed_when: false
+
+- name: Resolve management access for AD DNS allowlist repair
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_dns_allowlist_repair_scope
+
+- name: Repair model-declared AD DNS records only
+  hosts: "{{ management_resolver_runtime_group | default('resolved_management') }}"
+  serial: 1
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+  pre_tasks:
+    - name: Load selected AD model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Validate DNS repair contract
+      ansible.builtin.assert:
+        that:
+          - ad_replication_topology.dns_allowlist is defined
+          - inventory_hostname in ad_replication_topology.dns_allowlist.dc_addresses
+        fail_msg: "DNS repair contract is missing for {{ inventory_hostname }}."
+
+  tasks:
+    - name: Remove only model-forbidden AD DNS addresses and locator targets
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module DnsServer -ErrorAction Stop
+
+        $domain = '{{ ad_replication_topology.domain_dns_name }}'
+        $allowlist = ConvertFrom-Json @'
+        {{ ad_replication_topology.dns_allowlist | to_json }}
+        '@
+        $allowedDcAddresses = @($allowlist.dc_addresses.PSObject.Properties | ForEach-Object { $_.Value } |
+          ForEach-Object { [string]$_ } | Sort-Object -Unique)
+        $forbidden = @($allowlist.forbidden_addresses | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+        $changed = $false
+        $removed = @()
+
+        function Remove-Record {
+          param([string]$Zone,[object]$Record,[string]$Reason)
+          try {
+            Remove-DnsServerResourceRecord -ZoneName $Zone -InputObject $Record -Force -ErrorAction Stop
+          } catch {
+            if ($_.Exception.Message -notmatch '9714|cannot find|not found|не удалось получить запись') {
+              throw
+            }
+            return
+          }
+          $script:changed = $true
+          $script:removed += [PSCustomObject]@{
+            Zone = $Zone
+            Name = [string]$Record.HostName
+            Type = [string]$Record.RecordType
+            Reason = $Reason
+          }
+        }
+
+        function Get-HostRecords {
+          param([string]$Zone,[string]$Name,[string]$Type)
+          @(Get-DnsServerResourceRecord -ZoneName $Zone -Name $Name -RRType $Type -ErrorAction SilentlyContinue |
+            Where-Object { [string]$_.HostName -ieq $Name })
+        }
+
+        $dcProperties = @($allowlist.dc_addresses.PSObject.Properties)
+        foreach ($dc in $dcProperties) {
+          $shortName = ([string]$dc.Name -split '\.')[0]
+          $expected = @($dc.Value | ForEach-Object { [string]$_ })
+          foreach ($type in @('A','AAAA')) {
+            foreach ($record in @(Get-HostRecords $domain $shortName $type)) {
+              $address = if ($type -eq 'A') { [string]$record.RecordData.IPv4Address.IPAddressToString } else { [string]$record.RecordData.IPv6Address.IPAddressToString }
+              if ($address -notin $expected) {
+                Remove-Record $domain $record "DC host record is outside the model contract."
+              }
+            }
+          }
+        }
+
+        foreach ($type in @('A','AAAA')) {
+          foreach ($record in @(Get-DnsServerResourceRecord -ZoneName $domain -RRType $type -ErrorAction SilentlyContinue |
+            Where-Object { [string]$_.HostName -ieq '@' })) {
+            $address = if ($type -eq 'A') { [string]$record.RecordData.IPv4Address.IPAddressToString } else { [string]$record.RecordData.IPv6Address.IPAddressToString }
+            $expectedApex = @($allowlist.domain_apex_addresses | ForEach-Object { [string]$_ })
+            if ($address -notin $expectedApex) {
+              Remove-Record $domain $record "Domain apex address is outside the model contract."
+            }
+          }
+        }
+
+        foreach ($zone in @($domain, "_msdcs.$domain")) {
+          if (-not (Get-DnsServerZone -Name $zone -ErrorAction SilentlyContinue)) { continue }
+          foreach ($type in @('A','AAAA')) {
+            foreach ($record in @(Get-DnsServerResourceRecord -ZoneName $zone -RRType $type -ErrorAction SilentlyContinue)) {
+              $hostName = [string]$record.HostName
+              if ($hostName -notin @('gc','DomainDnsZones','ForestDnsZones') -and $zone -ne "_msdcs.$domain") { continue }
+              $address = if ($type -eq 'A') { [string]$record.RecordData.IPv4Address.IPAddressToString } else { [string]$record.RecordData.IPv6Address.IPAddressToString }
+              if ($address -in $forbidden -or $address -notin $allowedDcAddresses) {
+                Remove-Record $zone $record "AD Locator address is outside the declared DC address contract."
+              }
+            }
+          }
+          foreach ($record in @(Get-DnsServerResourceRecord -ZoneName $zone -RRType SRV -ErrorAction SilentlyContinue)) {
+            $target = ([string]$record.RecordData.DomainName).TrimEnd('.')
+            $targetHost = ($target -split '\.')[0]
+            $known = @($dcProperties | Where-Object { ([string]$_.Name -split '\.')[0] -ieq $targetHost })
+            if ($known.Count -eq 0) {
+              Remove-Record $zone $record "AD Locator SRV target is not declared in the model."
+            }
+          }
+        }
+
+        [PSCustomObject]@{
+          Hostname = $env:COMPUTERNAME
+          Changed = $changed
+          Removed = @($removed)
+        } | ConvertTo-Json -Depth 6
+      register: ad_dns_allowlist_repair
+      changed_when: (ad_dns_allowlist_repair.stdout | from_json).Changed | bool
+
+    - name: Show AD DNS allowlist repair result
+      ansible.builtin.debug:
+        var: ad_dns_allowlist_repair.stdout
+      changed_when: false

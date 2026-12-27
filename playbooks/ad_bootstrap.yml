@@ -1,0 +1,5 @@
+---
+- name: Bootstrap AD domain controller network identity
+  ansible.builtin.import_playbook: windows_interface_policies.yml
+  vars:
+    target_group: "{{ ad_bootstrap_target_group | default(ad_bootstrap_default_target_group) }}"

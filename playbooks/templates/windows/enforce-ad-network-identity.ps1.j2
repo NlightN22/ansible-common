@@ -1,0 +1,126 @@
+$ErrorActionPreference = 'Stop'
+
+$interfacePolicies = ConvertFrom-Json @'
+{{ windows_ip_interface_policies | to_json }}
+'@
+$dnsHostRecords = ConvertFrom-Json @'
+{{ windows_dns_host_records | to_json }}
+'@
+$dnsPublishAddresses = ConvertFrom-Json @'
+{{ windows_dns_publish_addresses | default([]) | to_json }}
+'@
+$logPath = 'C:\ProgramData\infra-ansible\enforce-ad-network-identity.log'
+
+function Write-InfraLog {
+  param([string]$Message)
+  $timestamp = Get-Date -Format o
+  Add-Content -LiteralPath $logPath -Value "$timestamp $Message"
+}
+
+Start-Sleep -Seconds 30
+
+foreach ($policy in @($interfacePolicies)) {
+  $alias = [string]$policy.interface_alias
+  $receive = if ([System.Convert]::ToBoolean($policy.weak_host_receive)) { 'Enabled' } else { 'Disabled' }
+  $send = if ([System.Convert]::ToBoolean($policy.weak_host_send)) { 'Enabled' } else { 'Disabled' }
+  $interface = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction SilentlyContinue
+  if (-not $interface) {
+    Write-InfraLog "Interface $alias is not available; skipping weak-host policy."
+    continue
+  }
+  Set-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -WeakHostReceive $receive -WeakHostSend $send
+  Write-InfraLog "Applied weak-host policy to $alias receive=$receive send=$send."
+}
+
+$desiredPublishAddresses = @(
+  @($dnsPublishAddresses) |
+    ForEach-Object { [string]$_ } |
+    Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+    Sort-Object -Unique
+)
+if ($desiredPublishAddresses.Count -gt 0) {
+  $registryPath = 'HKLM:\SYSTEM\CurrentControlSet\Services\DNS\Parameters'
+  $desiredValue = $desiredPublishAddresses -join ' '
+  $currentValue = [string]((Get-ItemProperty -LiteralPath $registryPath -Name PublishAddresses -ErrorAction SilentlyContinue).PublishAddresses)
+  if ($currentValue -ne $desiredValue) {
+    Set-ItemProperty -LiteralPath $registryPath -Name PublishAddresses -Type String -Value $desiredValue
+    Restart-Service -Name DNS -Force
+    Write-InfraLog "Set DNS PublishAddresses to $desiredValue and restarted DNS."
+  }
+}
+
+function Set-ManagedDnsHostRecords {
+  param([object]$RecordSet)
+
+  $zoneName = [string]$RecordSet.zone_name
+  $recordName = [string]$RecordSet.name
+  $desiredAddresses = @()
+  foreach ($address in @($RecordSet.desired_addresses)) {
+    if (-not [string]::IsNullOrWhiteSpace([string]$address)) {
+      $desiredAddresses += [string]$address
+    }
+  }
+  $absentAddresses = @()
+  foreach ($address in @($RecordSet.absent_addresses)) {
+    if (-not [string]::IsNullOrWhiteSpace([string]$address)) {
+      $absentAddresses += [string]$address
+    }
+  }
+  $purgeUnlisted = $false
+  if ($null -ne $RecordSet.purge_unlisted) {
+    $purgeUnlisted = [System.Convert]::ToBoolean($RecordSet.purge_unlisted)
+  }
+  $managedAddresses = @($desiredAddresses + $absentAddresses | Select-Object -Unique)
+
+  $current = if ($recordName -eq '@') {
+    @(Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+      Where-Object HostName -eq '@')
+  } else {
+    @(Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue)
+  }
+  foreach ($record in $current) {
+    $address = $record.RecordData.IPv4Address.IPAddressToString
+    if (($purgeUnlisted -and -not ($desiredAddresses -contains $address)) -or ($managedAddresses -contains $address -and -not ($desiredAddresses -contains $address))) {
+      Remove-DnsServerResourceRecord -ZoneName $zoneName -InputObject $record -Force
+      Write-InfraLog "Removed $recordName.$zoneName A $address."
+    }
+  }
+
+  $currentRecords = if ($recordName -eq '@') {
+      Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+        Where-Object HostName -eq '@'
+  } else {
+      Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue
+  }
+  $currentAddresses = @(
+    $currentRecords |
+      ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString }
+  )
+  foreach ($address in @($desiredAddresses)) {
+    if (-not ($currentAddresses -contains $address)) {
+      Add-DnsServerResourceRecordA -ZoneName $zoneName -Name $recordName -IPv4Address $address -TimeToLive 01:00:00
+      Write-InfraLog "Added $recordName.$zoneName A $address."
+    }
+  }
+}
+
+foreach ($recordSet in @($dnsHostRecords)) {
+  $applied = $false
+  for ($attempt = 1; $attempt -le 20; $attempt++) {
+    try {
+      Set-ManagedDnsHostRecords -RecordSet $recordSet
+      $applied = $true
+      break
+    } catch {
+      Write-InfraLog "DNS host record enforcement attempt $attempt failed: $($_.Exception.Message)"
+      Start-Sleep -Seconds 15
+    }
+  }
+  if (-not $applied) {
+    throw "DNS host record enforcement failed after retries for $($recordSet.name).$($recordSet.zone_name)."
+  }
+}
+
+Clear-DnsServerCache -Force -ErrorAction SilentlyContinue
+Clear-DnsClientCache
+Write-InfraLog 'Completed AD network identity enforcement.'

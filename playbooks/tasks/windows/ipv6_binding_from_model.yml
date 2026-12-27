@@ -1,0 +1,37 @@
+---
+- name: Validate model-defined IPv6 binding policy
+  ansible.builtin.assert:
+    that:
+      - ad_network_identity_disable_ipv6 is defined
+    fail_msg: "The AD network identity model does not define disable_ipv6 for {{ inventory_hostname }}."
+
+- name: Apply model-defined IPv6 binding policy
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $disableIpv6 = [bool]('{{ ad_network_identity_disable_ipv6 | bool }}')
+    $changed = $false
+    $changedAdapters = [System.Collections.Generic.List[string]]::new()
+
+    $adapters = @(Get-NetAdapter -IncludeHidden -ErrorAction Stop)
+    foreach ($adapter in $adapters) {
+      $binding = @(Get-NetAdapterBinding -Name $adapter.Name -ComponentID ms_tcpip6 -ErrorAction SilentlyContinue)
+      foreach ($item in $binding) {
+        if ($disableIpv6 -and [bool]$item.Enabled) {
+          Disable-NetAdapterBinding -Name $adapter.Name -ComponentID ms_tcpip6 -Confirm:$false -ErrorAction Stop
+          $changed = $true
+          $changedAdapters.Add([string]$adapter.InterfaceAlias)
+        }
+      }
+    }
+
+    [PSCustomObject]@{
+      Changed = $changed
+      DisabledAdapters = @($changedAdapters | Sort-Object -Unique)
+      DisableIpv6 = $disableIpv6
+    } | ConvertTo-Json -Compress -Depth 4
+  register: windows_ipv6_binding_apply
+  changed_when: "(windows_ipv6_binding_apply.stdout | from_json).Changed | default(false) | bool"
+
+- name: Show model-defined IPv6 binding result
+  ansible.builtin.debug:
+    var: windows_ipv6_binding_apply.stdout

@@ -1,0 +1,78 @@
+---
+- name: Validate Windows startup network identity enforcement data
+  ansible.builtin.assert:
+    that:
+      - windows_startup_network_identity_enforcement.task_name is defined
+      - windows_startup_network_identity_enforcement.script_path is defined
+      - windows_ip_interface_policies is defined
+      - windows_dns_host_records is defined
+    fail_msg: "Windows startup network identity enforcement is incomplete for {{ inventory_hostname }}."
+
+- name: Ensure Windows startup enforcement directory exists
+  ansible.windows.win_file:
+    path: "{{ windows_startup_network_identity_enforcement.script_path | win_dirname }}"
+    state: directory
+
+- name: Install Windows startup network identity enforcement script
+  ansible.windows.win_copy:
+    content: "{{ lookup('ansible.builtin.template', playbook_dir ~ '/templates/windows/enforce-ad-network-identity.ps1.j2') }}"
+    dest: "{{ windows_startup_network_identity_enforcement.script_path }}"
+
+- name: Register Windows startup network identity enforcement task
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $taskName = '{{ windows_startup_network_identity_enforcement.task_name }}'
+      $scriptPath = '{{ windows_startup_network_identity_enforcement.script_path }}'
+      $delaySeconds = [int]'{{ windows_startup_network_identity_enforcement.startup_delay_seconds | default(60) }}'
+      $taskPath = '\'
+      $execute = 'powershell.exe'
+      $argument = "-NoProfile -ExecutionPolicy Bypass -File `"$scriptPath`""
+      $executionTimeLimit = 'PT10M'
+      $changed = $false
+
+      $existing = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath -ErrorAction SilentlyContinue
+      if ($existing) {
+        $action = @($existing.Actions | Select-Object -First 1)
+        $trigger = @($existing.Triggers | Select-Object -First 1)
+        $principal = $existing.Principal
+        $expectedDelay = "PT${delaySeconds}S"
+        $matches = (
+          $action.Execute -eq $execute -and
+          $action.Arguments -eq $argument -and
+          $trigger.Enabled -eq $true -and
+          $trigger.Delay -eq $expectedDelay -and
+          $existing.Settings.ExecutionTimeLimit -eq $executionTimeLimit -and
+          $principal.UserId -eq 'SYSTEM' -and
+          $principal.RunLevel -eq 'Highest'
+        )
+        if (-not $matches) {
+          Unregister-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Confirm:$false
+          $existing = $null
+          $changed = $true
+        }
+      }
+
+      if (-not $existing) {
+        $action = New-ScheduledTaskAction -Execute $execute -Argument $argument
+        $trigger = New-ScheduledTaskTrigger -AtStartup
+        $trigger.Delay = "PT${delaySeconds}S"
+        $principal = New-ScheduledTaskPrincipal -UserId 'SYSTEM' -RunLevel Highest
+        $settings = New-ScheduledTaskSettingsSet -StartWhenAvailable -MultipleInstances IgnoreNew -ExecutionTimeLimit (New-TimeSpan -Minutes 10)
+        Register-ScheduledTask -TaskName $taskName -TaskPath $taskPath -Action $action -Trigger $trigger -Principal $principal -Settings $settings | Out-Null
+        $changed = $true
+      }
+
+      $registered = Get-ScheduledTask -TaskName $taskName -TaskPath $taskPath
+      $Ansible.Changed = $changed
+      [pscustomobject]@{
+        Changed = $changed
+        TaskName = $registered.TaskName
+        State = $registered.State.ToString()
+      }
+  register: windows_startup_network_identity_task_apply
+
+- name: Show Windows startup network identity enforcement task result
+  ansible.builtin.debug:
+    var: windows_startup_network_identity_task_apply.output
+  changed_when: false

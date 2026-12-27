@@ -1,0 +1,59 @@
+---
+- name: Validate WinRM pilot target state
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      $service = Get-CimInstance Win32_Service -Filter "Name='WinRM'"
+      $listeners = @(winrm enumerate winrm/config/listener 2>&1 | Out-String).Trim()
+      $http = $listeners -match '(?ms)Transport = HTTP.*?Port = 5985.*?Enabled = true'
+      $https = $listeners -match '(?ms)Transport = HTTPS.*?Port = 5986.*?Enabled = true'
+      $rules = @()
+      $legacyFirewallOutput = ''
+      if (Get-Command Get-NetFirewallRule -ErrorAction SilentlyContinue) {
+        $rules = @(Get-NetFirewallRule -PolicyStore ActiveStore |
+          Where-Object { $_.DisplayName -match 'WinRM' } |
+          ForEach-Object {
+            $port = $_ | Get-NetFirewallPortFilter
+            $address = $_ | Get-NetFirewallAddressFilter
+            [pscustomobject]@{ Name=$_.DisplayName; Enabled=$_.Enabled; Action=$_.Action; LocalPort=$port.LocalPort; RemoteAddress=$address.RemoteAddress }
+          })
+      } else {
+        # Windows 7 does not ship the NetSecurity cmdlets. Keep the check
+        # read-only and expose the legacy firewall output instead.
+        $legacyFirewallOutput = (netsh advfirewall firewall show rule name=all 2>&1 | Out-String).Trim()
+        if ($legacyFirewallOutput -match '(?im)Windows Remote Management|WinRM') {
+          $rules = @([pscustomobject]@{ Name='legacy-netsh-output'; Enabled=$null; Action=$null; LocalPort=$null; RemoteAddress=$null })
+        }
+      }
+      $gpresult = (gpresult /scope computer /r 2>&1 | Out-String).Trim()
+      $repairStatePath = Join-Path $env:ProgramData 'Infra\WinRM\repair-state.txt'
+      $repairLogPath = Join-Path $env:ProgramData 'Infra\WinRM\repair.log'
+      $repairState = if (Test-Path $repairStatePath) { (Get-Content $repairStatePath -ErrorAction SilentlyContinue) -join "`n" } else { '' }
+      $repairTask = (schtasks.exe /Query /TN '{{ windows_ad_winrm_repair_task_name }}' /FO LIST /V 2>&1 | Out-String).Trim()
+      $legacyBroadRules = @($rules | Where-Object {
+        $_.Name -match '^Windows Remote Management \(HTTP-In\)$' -or
+        $_.Name -match '^infra WinRM HTTP 5985$'
+      })
+      [pscustomobject]@{
+        Host = $env:COMPUTERNAME
+        ServiceRunning = ($service.State -eq 'Running')
+        ServiceAutomatic = ($service.StartMode -eq 'Auto')
+        Http5985Listener = $http
+        Https5986Listener = $https
+        FirewallRules = $rules
+        LegacyFirewallOutput = $legacyFirewallOutput
+        LegacyBroadHttpRules = $legacyBroadRules
+        RepairState = $repairState
+        RepairLogPresent = (Test-Path $repairLogPath)
+        RepairTaskPresent = ($repairTask -notmatch 'ERROR:|Не удалось|не найден')
+        RepairTask = $repairTask
+        GpoApplied = ($gpresult -match [regex]::Escape('{{ windows_ad_winrm_gpo_healthcheck_expected_gpo_name | default('') }}'))
+        GpResult = $gpresult
+      } | ConvertTo-Json -Depth 8
+  register: windows_ad_winrm_gpo_healthcheck
+  changed_when: false
+
+- name: Show WinRM target healthcheck
+  ansible.builtin.debug:
+    var: windows_ad_winrm_gpo_healthcheck.output
+  changed_when: false

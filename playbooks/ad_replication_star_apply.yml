@@ -1,0 +1,408 @@
+---
+- name: Build AD replication apply scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add hub DC to AD replication apply scope
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups:
+          - ad_replication_apply_scope
+          - ad_replication_hub_apply_scope
+      changed_when: false
+
+    - name: Add branch DCs to AD replication apply scope
+      ansible.builtin.add_host:
+        name: "{{ item.1 }}"
+        groups:
+          - ad_replication_apply_scope
+          - ad_replication_branch_apply_scope
+      loop: "{{ ad_replication_topology.branches | subelements('additional_dc_hosts', skip_missing=True) }}"
+      changed_when: false
+
+    - name: Add primary branch DCs to AD replication apply scope
+      ansible.builtin.add_host:
+        name: "{{ item.dc_host }}"
+        groups:
+          - ad_replication_apply_scope
+          - ad_replication_branch_apply_scope
+      loop: "{{ ad_replication_topology.branches }}"
+      changed_when: false
+
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_replication_apply_scope
+
+- name: Configure AD replication as a hub-and-spoke topology
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_replication_hub_apply_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  pre_tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Set AD replication variables
+      ansible.builtin.set_fact:
+        ad_replication_hub_dc: "{{ ad_replication_topology.hub.dc_host }}"
+        ad_replication_hub_site: "{{ ad_replication_topology.hub.site }}"
+        ad_replication_transport: "{{ ad_replication_topology.transport }}"
+        ad_replication_site_link_prefix: "{{ ad_replication_topology.site_link.prefix }}"
+        ad_replication_site_link_cost: "{{ ad_replication_topology.site_link.cost }}"
+        ad_replication_interval_minutes: "{{ ad_replication_topology.site_link.interval_minutes }}"
+        ad_replication_cleanup_default_site_link: "{{ ad_replication_topology.cleanup.default_site_link }}"
+        ad_replication_cleanup_branch_connections: "{{ ad_replication_topology.cleanup.branch_connections }}"
+        ad_replication_cleanup_extra_sites: "{{ ad_replication_topology.cleanup.extra_sites | default([]) }}"
+        ad_replication_run_syncall: "{{ ad_replication_topology.operations.run_syncall }}"
+        ad_replication_run_branch_kcc: "{{ ad_replication_topology.operations.run_branch_kcc }}"
+        ad_replication_branch_kcc_timeout_seconds: "{{ ad_replication_topology.operations.branch_kcc_timeout_seconds }}"
+        ad_replication_branch_sites: "{{ ad_replication_topology.branches }}"
+
+  tasks:
+    - name: Validate AD replication topology model
+      ansible.builtin.assert:
+        that:
+          - ad_replication_hub_dc is defined
+          - ad_replication_hub_site is defined
+          - ad_replication_branch_sites is defined
+          - ad_replication_branch_sites | length > 0
+          - ad_replication_branch_sites | map(attribute='name') | unique | list | length == ad_replication_branch_sites | length
+          - ad_replication_branch_sites | map(attribute='dc_host') | select('defined') | list | length == ad_replication_branch_sites | length
+        fail_msg: "AD replication topology variables are incomplete."
+
+    - name: Ensure hub-and-spoke AD Sites, Subnets, and Site Links
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module ActiveDirectory -ErrorAction Stop
+
+        $hubSite = '{{ ad_replication_hub_site }}'
+        $transport = '{{ ad_replication_transport }}'
+        $linkPrefix = '{{ ad_replication_site_link_prefix }}'
+        $cost = [int]'{{ ad_replication_site_link_cost }}'
+        $interval = [int]'{{ ad_replication_interval_minutes }}'
+        $cleanupDefaultLink = [System.Convert]::ToBoolean('{{ ad_replication_cleanup_default_site_link | bool | string }}')
+        $cleanupBranchConnections = [System.Convert]::ToBoolean('{{ ad_replication_cleanup_branch_connections | bool | string }}')
+        $cleanupExtraSites = ConvertFrom-Json @'
+        {{ ad_replication_cleanup_extra_sites | to_json }}
+        '@
+        $runSyncAll = [System.Convert]::ToBoolean('{{ ad_replication_run_syncall | bool | string }}')
+        $branches = ConvertFrom-Json @'
+        {{ ad_replication_branch_sites | to_json }}
+        '@
+
+        $changed = $false
+        $actions = @()
+
+        function Add-Action {
+          param([string]$Message)
+          $script:actions += $Message
+        }
+
+        function Ensure-Site {
+          param([string]$Name)
+          $site = $null
+          try {
+            $site = Get-ADReplicationSite -Identity $Name -ErrorAction Stop
+          } catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException] {
+            $site = $null
+          }
+          if ($null -eq $site) {
+            New-ADReplicationSite -Name $Name | Out-Null
+            $script:changed = $true
+            Add-Action "Created site $Name"
+          }
+        }
+
+        Ensure-Site -Name $hubSite
+
+        foreach ($branch in $branches) {
+          $siteName = [string]$branch.name
+          $subnetName = [string]$branch.subnet
+          $linkName = "$linkPrefix-$siteName"
+
+          Ensure-Site -Name $siteName
+
+          $desiredDcHosts = @([string]$branch.dc_host) + @($branch.additional_dc_hosts)
+          foreach ($dcHost in @($desiredDcHosts | Where-Object { -not [string]::IsNullOrWhiteSpace([string]$_) })) {
+            $dcIdentity = [string]$dcHost
+            $dc = Get-ADDomainController -Identity $dcIdentity -ErrorAction Stop
+            if ([string]$dc.Site -ne $siteName) {
+              Move-ADDirectoryServer -Identity $dc -Site $siteName -Confirm:$false
+              $script:changed = $true
+              Add-Action "Moved domain controller $dcIdentity to site $siteName"
+            }
+          }
+
+          if (-not [string]::IsNullOrWhiteSpace($subnetName)) {
+            $subnet = $null
+            try {
+              $subnet = Get-ADReplicationSubnet -Identity $subnetName -Properties Site -ErrorAction Stop
+            } catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException] {
+              $subnet = $null
+            }
+            if ($null -eq $subnet) {
+              New-ADReplicationSubnet -Name $subnetName -Site $siteName | Out-Null
+              $changed = $true
+              Add-Action "Created subnet $subnetName for site $siteName"
+            } else {
+              $currentSubnetSite = ([string]$subnet.Site -split ',')[0] -replace '^CN='
+              if ($currentSubnetSite -ne $siteName) {
+                Set-ADReplicationSubnet -Identity $subnetName -Site $siteName
+                $changed = $true
+                Add-Action "Moved subnet $subnetName from $currentSubnetSite to $siteName"
+              }
+            }
+          }
+
+          $siteLink = $null
+          try {
+            $siteLink = Get-ADReplicationSiteLink -Identity $linkName -Properties SitesIncluded,Cost,ReplicationFrequencyInMinutes -ErrorAction Stop
+          } catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException] {
+            $siteLink = $null
+          }
+          $desiredSites = @($hubSite, $siteName)
+          if ($null -eq $siteLink) {
+            New-ADReplicationSiteLink `
+              -Name $linkName `
+              -InterSiteTransportProtocol $transport `
+              -SitesIncluded $desiredSites `
+              -Cost $cost `
+              -ReplicationFrequencyInMinutes $interval | Out-Null
+            $changed = $true
+            Add-Action "Created site link $linkName"
+          } else {
+            $currentSites = @($siteLink.SitesIncluded | ForEach-Object { ($_ -split ',')[0] -replace '^CN=' } | Sort-Object)
+            $sortedDesiredSites = @($desiredSites | Sort-Object)
+            $sameSites = ($currentSites.Count -eq $sortedDesiredSites.Count)
+            if ($sameSites) {
+              for ($i = 0; $i -lt $currentSites.Count; $i++) {
+                if ($currentSites[$i] -ne $sortedDesiredSites[$i]) {
+                  $sameSites = $false
+                  break
+                }
+              }
+            }
+
+            if (-not $sameSites -or [int]$siteLink.Cost -ne $cost -or [int]$siteLink.ReplicationFrequencyInMinutes -ne $interval) {
+              Set-ADReplicationSiteLink `
+                -Identity $linkName `
+                -SitesIncluded $desiredSites `
+                -Cost $cost `
+                -ReplicationFrequencyInMinutes $interval
+              $changed = $true
+              Add-Action "Updated site link $linkName"
+            }
+          }
+        }
+
+        if ($cleanupDefaultLink) {
+          $defaultLink = $null
+          try {
+            $defaultLink = Get-ADReplicationSiteLink -Identity 'DEFAULTIPSITELINK' -Properties SitesIncluded -ErrorAction Stop
+          } catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException] {
+            $defaultLink = $null
+          }
+          if ($null -ne $defaultLink) {
+            $branchSiteNames = @($branches | ForEach-Object { [string]$_.name })
+            $remainingSites = @(
+              $defaultLink.SitesIncluded |
+                ForEach-Object { ($_ -split ',')[0] -replace '^CN=' } |
+                Where-Object { $_ -notin $branchSiteNames }
+            )
+
+            if ($remainingSites.Count -lt $defaultLink.SitesIncluded.Count) {
+              if ($remainingSites.Count -ge 2) {
+                Set-ADReplicationSiteLink -Identity 'DEFAULTIPSITELINK' -SitesIncluded $remainingSites
+                Add-Action "Removed branch sites from DEFAULTIPSITELINK"
+              } else {
+                Remove-ADReplicationSiteLink -Identity 'DEFAULTIPSITELINK' -Confirm:$false
+                Add-Action "Removed DEFAULTIPSITELINK because fewer than two sites remained"
+              }
+              $changed = $true
+            }
+          }
+        }
+
+        if ($cleanupBranchConnections) {
+          $branchSiteNames = @($branches | ForEach-Object { [string]$_.name })
+
+          function Get-SiteFromServerDn {
+            param([string]$ServerDn)
+            if ([string]::IsNullOrWhiteSpace($ServerDn)) {
+              return ''
+            }
+            $serversMarker = ',CN=Servers,CN='
+            $sitesMarker = ',CN=Sites,'
+            $serversIndex = $ServerDn.IndexOf($serversMarker, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($serversIndex -lt 0) {
+              return ''
+            }
+            $siteStart = $serversIndex + $serversMarker.Length
+            $sitesIndex = $ServerDn.IndexOf($sitesMarker, $siteStart, [System.StringComparison]::OrdinalIgnoreCase)
+            if ($sitesIndex -lt 0) {
+              return ''
+            }
+            return $ServerDn.Substring($siteStart, $sitesIndex - $siteStart)
+          }
+
+          $branchConnections = @(
+            Get-ADReplicationConnection -Filter * -Properties AutoGenerated,ReplicateFromDirectoryServer,ReplicateToDirectoryServer,DistinguishedName |
+              Where-Object {
+                $sourceSite = Get-SiteFromServerDn -ServerDn ([string]$_.ReplicateFromDirectoryServer)
+                $destinationSite = Get-SiteFromServerDn -ServerDn ([string]$_.ReplicateToDirectoryServer)
+                $sourceSite -in $branchSiteNames -and
+                  $destinationSite -in $branchSiteNames -and
+                  $sourceSite -ne $destinationSite
+              }
+          )
+
+          foreach ($connection in $branchConnections) {
+            Remove-ADObject -Identity $connection.DistinguishedName -Confirm:$false
+            $changed = $true
+            Add-Action "Removed branch-to-branch connection $($connection.Name)"
+          }
+        }
+
+        foreach ($extraSiteName in @($cleanupExtraSites)) {
+          $extraSite = $null
+          try {
+            $extraSite = Get-ADReplicationSite -Identity ([string]$extraSiteName) -ErrorAction Stop
+          } catch [Microsoft.ActiveDirectory.Management.ADIdentityNotFoundException] {
+            $extraSite = $null
+          }
+          if ($null -eq $extraSite) {
+            continue
+          }
+
+          $extraSiteDn = [string]$extraSite.DistinguishedName
+          $extraServers = @(Get-ADDomainController -Filter * |
+            Where-Object { [string]$_.Site -eq [string]$extraSiteName })
+          $extraSubnets = @(Get-ADReplicationSubnet -Filter * -Properties Site |
+            Where-Object { ([string]$_.Site -split ',')[0] -replace '^CN=' -eq [string]$extraSiteName })
+          if ($extraServers.Count -gt 0 -or $extraSubnets.Count -gt 0) {
+            throw "Cannot remove AD site '$extraSiteName': it still contains servers or subnets."
+          }
+
+          $extraLinks = @(Get-ADReplicationSiteLink -Filter * -Properties SitesIncluded |
+            Where-Object {
+              @($_.SitesIncluded | ForEach-Object { ($_ -split ',')[0] -replace '^CN=' }) -contains [string]$extraSiteName
+            })
+          foreach ($extraLink in $extraLinks) {
+            Remove-ADReplicationSiteLink -Identity $extraLink.Name -Confirm:$false
+            $script:changed = $true
+            Add-Action "Removed site link $($extraLink.Name) for obsolete site $extraSiteName"
+          }
+
+          Remove-ADReplicationSite -Identity ([string]$extraSiteName) -Confirm:$false
+          $script:changed = $true
+          Add-Action "Removed obsolete site $extraSiteName"
+        }
+
+        foreach ($extraSiteName in @($cleanupExtraSites)) {
+          foreach ($dnsZoneName in @('{{ ad_replication_topology.domain_dns_name }}', '_msdcs.{{ ad_replication_topology.domain_dns_name }}')) {
+            $staleSrvRecords = @(Get-DnsServerResourceRecord -ZoneName $dnsZoneName -RRType SRV -ErrorAction SilentlyContinue |
+              Where-Object {
+                ([string]$_.HostName -like "*$extraSiteName*") -or
+                ([string]$_.RecordData.DomainName -like "*$extraSiteName*")
+              })
+            foreach ($staleSrvRecord in $staleSrvRecords) {
+              Remove-DnsServerResourceRecord -ZoneName $dnsZoneName -InputObject $staleSrvRecord -Force
+              $script:changed = $true
+              Add-Action "Removed stale SRV record $($staleSrvRecord.HostName) from $dnsZoneName"
+            }
+          }
+        }
+
+        $kccOutput = (& repadmin /kcc * 2>&1 | Out-String).Trim()
+        $syncOutput = $null
+        if ($runSyncAll) {
+          $syncOutput = (& repadmin /syncall /AdeP 2>&1 | Out-String).Trim()
+        }
+
+        [PSCustomObject]@{
+          Changed = $changed
+          Actions = $actions
+          Kcc = $kccOutput
+          SyncAll = $syncOutput
+          SiteLinks = @(
+            Get-ADReplicationSiteLink -Filter * -Properties SitesIncluded,Cost,ReplicationFrequencyInMinutes |
+              Sort-Object Name |
+              Select-Object Name,Cost,ReplicationFrequencyInMinutes,@{
+                Name = 'SitesIncluded'
+                Expression = { @($_.SitesIncluded | ForEach-Object { ($_ -split ',')[0] -replace '^CN=' }) }
+              }
+          )
+        } | ConvertTo-Json -Depth 6
+      register: ad_replication_apply
+      changed_when: (ad_replication_apply.stdout | from_json).Changed | bool
+
+    - name: Show AD replication topology apply result
+      ansible.builtin.debug:
+        var: ad_replication_apply.stdout
+
+- name: Run KCC locally on reachable branch DCs
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_replication_branch_apply_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  pre_tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Set AD replication branch KCC variables
+      ansible.builtin.set_fact:
+        ad_replication_run_branch_kcc: "{{ ad_replication_topology.operations.run_branch_kcc }}"
+        ad_replication_branch_kcc_timeout_seconds: "{{ ad_replication_topology.operations.branch_kcc_timeout_seconds }}"
+
+  tasks:
+    - name: Run local KCC consistency check
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Continue'
+        $timeoutSeconds = [int]'{{ ad_replication_branch_kcc_timeout_seconds }}'
+        $computerName = $env:COMPUTERNAME
+        $job = Start-Job -ScriptBlock {
+          param([string]$Target)
+          & repadmin /kcc $Target 2>&1 | Out-String
+        } -ArgumentList $computerName
+
+        if (Wait-Job -Job $job -Timeout $timeoutSeconds) {
+          $kccOutput = (Receive-Job -Job $job | Out-String).Trim()
+          $timedOut = $false
+        } else {
+          Stop-Job -Job $job
+          $kccOutput = "Timed out after $timeoutSeconds seconds."
+          $timedOut = $true
+        }
+
+        Remove-Job -Job $job -Force
+
+        [PSCustomObject]@{
+          Hostname = $computerName
+          TimedOut = $timedOut
+          Kcc = $kccOutput
+        } | ConvertTo-Json -Compress
+      register: ad_replication_local_kcc
+      changed_when: false
+      when: ad_replication_run_branch_kcc | default(false) | bool
+
+    - name: Show local KCC result
+      ansible.builtin.debug:
+        var: ad_replication_local_kcc.stdout
+      when: ad_replication_run_branch_kcc | default(false) | bool

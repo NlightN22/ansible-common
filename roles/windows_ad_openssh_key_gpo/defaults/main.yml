@@ -1,0 +1,11 @@
+---
+windows_ad_openssh_key_gpo_name: Infra Provision OpenSSH Ansible Access
+windows_ad_openssh_key_gpo_comment: Managed by infra-ansible; staged OpenSSH administrator public key.
+windows_ad_openssh_key_gpo_domain: "{{ windows_domain_dns_name }}"
+windows_ad_openssh_key_gpo_server: localhost
+windows_ad_openssh_key_gpo_link_targets: []
+windows_ad_openssh_key_gpo_target_computer_names: []
+windows_ad_openssh_key_gpo_prune_computer_permissions: false
+windows_ad_openssh_key_gpo_apply_to_authenticated_users: false
+windows_ad_openssh_key_gpo_key_file_name: ansible-legacy-rsa.pub
+windows_ad_openssh_key_gpo_local_directory: C:\\ProgramData\\Infra\\OpenSSH

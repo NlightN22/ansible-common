@@ -1,0 +1,595 @@
+---
+- name: Validate WinRM GPO inputs
+  ansible.builtin.assert:
+    that:
+      - windows_ad_winrm_gpo_name | length > 0
+      - windows_ad_winrm_gpo_link_targets | length > 0
+      - (windows_ad_winrm_gpo_target_computer_names | length > 0) or (windows_ad_winrm_gpo_apply_to_authenticated_users | bool)
+      - windows_ad_winrm_gpo_http_remote_addresses | length > 0
+      - (not windows_ad_winrm_gpo_https_enabled | bool) or (windows_ad_winrm_gpo_https_certificate_thumbprint | length > 0)
+      - (not windows_ad_winrm_gpo_https_enabled | bool) or (windows_ad_winrm_gpo_https_remote_addresses | length > 0)
+  changed_when: false
+
+- name: Ensure WinRM pilot GPO and links
+  ansible.windows.win_powershell:
+    script: |
+      $ErrorActionPreference = 'Stop'
+      Import-Module ActiveDirectory
+      Import-Module GroupPolicy
+
+      $domain = '{{ windows_ad_winrm_gpo_domain }}'
+      $server = '{{ windows_ad_winrm_gpo_server }}'
+      $gpoName = '{{ windows_ad_winrm_gpo_name | replace("'", "''") }}'
+      $comment = '{{ windows_ad_winrm_gpo_comment | replace("'", "''") }}'
+      $httpRemote = @(
+      {% for address in windows_ad_winrm_gpo_http_remote_addresses %}
+        '{{ address }}'
+      {% endfor %}
+      )
+      $httpsRemote = @(
+      {% for address in windows_ad_winrm_gpo_https_remote_addresses %}
+        '{{ address }}'
+      {% endfor %}
+      )
+      $httpsEnabled = [System.Convert]::ToBoolean('{{ windows_ad_winrm_gpo_https_enabled | bool | string }}')
+      $recoveryBroadHttpEnabled = [System.Convert]::ToBoolean('{{ windows_ad_winrm_gpo_recovery_broad_http_enabled | bool | string }}')
+      $allowUnencryptedTraffic = [System.Convert]::ToBoolean('{{ windows_ad_winrm_gpo_allow_unencrypted_traffic | bool | string }}')
+      $allowBasicAuth = [System.Convert]::ToBoolean('{{ windows_ad_winrm_gpo_allow_basic_auth | bool | string }}')
+      $httpsThumbprint = '{{ windows_ad_winrm_gpo_https_certificate_thumbprint }}'
+      $targetComputers = @(
+      {% for computer in windows_ad_winrm_gpo_target_computer_names %}
+        '{{ computer }}'
+      {% endfor %}
+      )
+      $applyToAuthenticatedUsers = [System.Convert]::ToBoolean('{{ windows_ad_winrm_gpo_apply_to_authenticated_users | bool | string }}')
+      $linkTargets = @(
+      {% for link_target in windows_ad_winrm_gpo_link_targets %}
+        '{{ link_target }}'
+      {% endfor %}
+      )
+      $legacyRuleIds = @(
+      {% for rule_id in windows_ad_winrm_gpo_remove_firewall_rule_ids %}
+        '{{ rule_id }}'
+      {% endfor %}
+      )
+      $changed = $false
+
+      $gpo = Get-GPO -Name $gpoName -Domain $domain -Server $server -ErrorAction SilentlyContinue
+      if (-not $gpo) {
+        $gpo = New-GPO -Name $gpoName -Domain $domain -Server $server -Comment $comment
+        $changed = $true
+      }
+
+      $serviceKey = 'HKLM\Software\Policies\Microsoft\Windows\WinRM\Service'
+      $authKey = "$serviceKey\Auth"
+      $winrsKey = "$serviceKey\WinRS"
+      $clientKey = 'HKLM\Software\Policies\Microsoft\Windows\WinRM\Client'
+      $powershellPolicyKey = 'HKLM\Software\Policies\Microsoft\Windows\PowerShell'
+      $rdpPolicyKey = 'HKLM\Software\Policies\Microsoft\Windows NT\Terminal Services'
+      $rdpRuntimeKey = 'HKLM\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp'
+      $registryValues = @(
+        @{ Key=$serviceKey; Name='AllowAutoConfig'; Type='DWord'; Value=1 }
+        @{ Key=$serviceKey; Name='IPv4Filter'; Type='String'; Value='*' }
+        @{ Key=$serviceKey; Name='IPv6Filter'; Type='String'; Value='*' }
+        @{ Key=$serviceKey; Name='AllowBasic'; Type='DWord'; Value=[int]$allowBasicAuth }
+        @{ Key=$serviceKey; Name='AllowUnencryptedTraffic'; Type='DWord'; Value=[int]$allowUnencryptedTraffic }
+        @{ Key=$winrsKey; Name='AllowRemoteShellAccess'; Type='DWord'; Value=1 }
+        @{ Key=$authKey; Name='Kerberos'; Type='DWord'; Value=1 }
+        @{ Key=$authKey; Name='Negotiate'; Type='DWord'; Value=1 }
+        @{ Key=$serviceKey; Name='AllowCredSSP'; Type='DWord'; Value=0 }
+        @{ Key=$clientKey; Name='AllowBasic'; Type='DWord'; Value=[int]$allowBasicAuth }
+        @{ Key=$clientKey; Name='AllowUnencryptedTraffic'; Type='DWord'; Value=[int]$allowUnencryptedTraffic }
+        @{ Key=$clientKey; Name='AllowCredSSP'; Type='DWord'; Value=0 }
+        @{ Key=$rdpPolicyKey; Name='SecurityLayer'; Type='DWord'; Value=0 }
+        @{ Key=$rdpPolicyKey; Name='UserAuthentication'; Type='DWord'; Value=0 }
+        @{ Key=$rdpRuntimeKey; Name='SecurityLayer'; Type='DWord'; Value=0 }
+        @{ Key=$rdpRuntimeKey; Name='UserAuthentication'; Type='DWord'; Value=0 }
+      )
+      function Set-PolicyValue {
+        param([hashtable]$Policy)
+        $current = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $Policy.Key -ValueName $Policy.Name -ErrorAction SilentlyContinue
+        $currentValue = if ($current) { $current.Value } else { $null }
+        if ($null -eq $current -or [string]$currentValue -ne [string]$Policy.Value) {
+          Set-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $Policy.Key -ValueName $Policy.Name -Type $Policy.Type -Value $Policy.Value
+          $script:changed = $true
+        }
+      }
+      foreach ($value in $registryValues) {
+        Set-PolicyValue -Policy $value
+      }
+
+      # PowerShell execution policy is owned by the dedicated profile GPO.
+      # Remove legacy copies from WinRM GPOs so they cannot conflict with the
+      # enforced domain-root profile policy.
+      foreach ($valueName in @('EnableScripts', 'ExecutionPolicy')) {
+        $legacyPowerShellValue = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName $valueName -ErrorAction SilentlyContinue
+        if ($legacyPowerShellValue) {
+          Remove-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName $valueName
+          $changed = $true
+        }
+      }
+
+      $legacyServiceBasic = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $authKey -ValueName 'Basic' -ErrorAction SilentlyContinue
+      if ($legacyServiceBasic) {
+        Remove-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $authKey -ValueName 'Basic'
+        $changed = $true
+      }
+      $legacyCredSsp = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $authKey -ValueName 'CredSSP' -ErrorAction SilentlyContinue
+      if ($legacyCredSsp) {
+        Remove-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $authKey -ValueName 'CredSSP'
+        $changed = $true
+      }
+
+      $firewallKey = 'HKLM\Software\Policies\Microsoft\WindowsFirewall\FirewallRules'
+      foreach ($ruleId in $legacyRuleIds) {
+        $ruleName = [string]$ruleId
+        $legacy = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $firewallKey -ValueName $ruleName -ErrorAction SilentlyContinue
+        if ($legacy) {
+          Remove-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $firewallKey -ValueName $ruleName
+          $changed = $true
+        }
+      }
+      $httpRemoteTokens = (($httpRemote | ForEach-Object {
+        if ($_ -eq '*') { 'RA4=*' }
+        elseif ($_ -match '/') { "RA4=$_" }
+        else { "RA4=$_/255.255.255.255" }
+      }) -join '|')
+
+      # Windows 7/WinRM 2.0 uses two built-in rule IDs and repeated Profile
+      # fields. A single modern-style rule with Profile=Domain,Private,Public
+      # can remain in the policy registry without becoming effective there.
+      $obsoleteRuleIds = @(
+        '{0B8ABF1D-54D2-4FD0-9D90-5B32D6F8E0A1}',
+        '{C8B2C7A1-5E96-4B8C-A8C0-3E6A8D5F2F31}'
+      )
+      foreach ($obsoleteRuleId in $obsoleteRuleIds) {
+        $obsolete = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $firewallKey -ValueName $obsoleteRuleId -ErrorAction SilentlyContinue
+        if ($obsolete) {
+          Remove-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $firewallKey -ValueName $obsoleteRuleId
+          $changed = $true
+        }
+      }
+
+      $domainHttpRuleId = 'WINRM-HTTP-In-TCP-NoScope'
+      $privateHttpRuleId = 'WINRM-HTTP-In-TCP'
+      $httpDomainRule = "v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Domain|LPort=5985|App=System|$httpRemoteTokens|Name=Windows Remote Management (HTTP-In)|"
+      $httpPrivateRule = "v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Public|LPort=5985|App=System|$httpRemoteTokens|Name=Windows Remote Management (HTTP-In)|"
+      Set-PolicyValue -Policy @{ Key=$firewallKey; Name=$domainHttpRuleId; Type='String'; Value=$httpDomainRule }
+      Set-PolicyValue -Policy @{ Key=$firewallKey; Name=$privateHttpRuleId; Type='String'; Value=$httpPrivateRule }
+
+      if ($recoveryBroadHttpEnabled) {
+        # This is intentionally an emergency recovery rule. Keep it truly
+        # broad while the recovery mode is enabled; the normal rule remains
+        # restricted to the configured management source ranges.
+        $broadDomainRule = "v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Domain|LPort=5985|App=System|RA4=*|Name=Windows Remote Management (HTTP-In)|"
+        $broadPrivateRule = "v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Private|Profile=Public|LPort=5985|App=System|RA4=*|Name=Windows Remote Management (HTTP-In)|"
+        Set-PolicyValue -Policy @{ Key=$firewallKey; Name=$domainHttpRuleId; Type='String'; Value=$broadDomainRule }
+        Set-PolicyValue -Policy @{ Key=$firewallKey; Name=$privateHttpRuleId; Type='String'; Value=$broadPrivateRule }
+      }
+
+      $httpsRuleId = '{A7BF6A5B-7DBA-46AC-AE74-9F4F0C9A7C75}'
+      if ($httpsEnabled) {
+        $httpsRemoteTokens = (($httpsRemote | ForEach-Object {
+          if ($_ -eq '*') { 'RA4=*' }
+          elseif ($_ -match '/') { "RA4=$_" }
+          else { "RA4=$_/255.255.255.255" }
+        }) -join '|')
+        $httpsRule = "v2.10|Action=Allow|Active=TRUE|Dir=In|Protocol=6|Profile=Domain,Private,Public|LPort=5986|$httpsRemoteTokens|Name=Infra Allow WinRM HTTPS 5986|"
+        Set-PolicyValue -Policy @{ Key=$firewallKey; Name=$httpsRuleId; Type='String'; Value=$httpsRule }
+      } else {
+        $https = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $firewallKey -ValueName $httpsRuleId -ErrorAction SilentlyContinue
+        if ($https) {
+          Remove-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $firewallKey -ValueName $httpsRuleId
+          $changed = $true
+        }
+      }
+
+      $gpoDn = "CN={$($gpo.Id.ToString().ToUpper())},CN=Policies,CN=System,DC=$($domain.Replace('.', ',DC='))"
+      $gpoObject = Get-ADObject -Identity $gpoDn -Server $server -Properties gPCMachineExtensionNames,versionNumber
+      # A computer name in the target list must also be allowed to apply the
+      # GPO. Without this ACL, a computer can be linked through the correct OU
+      # and still be filtered out by security, as happened with SRVBUH.
+      $applyGpoGuid = [Guid]'edacfd8f-ffb3-11d1-b41d-00a0c968f939'
+      $gpoAcl = Get-Acl "AD:\$gpoDn"
+      foreach ($computerName in $targetComputers) {
+        $computer = Get-ADComputer -Identity $computerName -Server $server -ErrorAction SilentlyContinue
+        if (-not $computer) {
+          continue
+        }
+        $computerSid = $computer.SID.Value
+        $computerAces = @($gpoAcl.Access | Where-Object {
+          try {
+            $_.IdentityReference.Translate([System.Security.Principal.SecurityIdentifier]).Value -eq $computerSid
+          } catch {
+            $false
+          }
+        })
+        $hasRead = @($computerAces | Where-Object {
+          $_.ActiveDirectoryRights -band [System.DirectoryServices.ActiveDirectoryRights]::GenericExecute
+        }).Count -gt 0
+        $hasApply = @($computerAces | Where-Object {
+          $_.ObjectType -eq $applyGpoGuid -and
+          ($_.ActiveDirectoryRights -band [System.DirectoryServices.ActiveDirectoryRights]::ExtendedRight)
+        }).Count -gt 0
+        if (-not ($hasRead -and $hasApply)) {
+          Set-GPPermission -Name $gpoName -Domain $domain -Server $server -TargetName $computer.Name -TargetType Computer -PermissionLevel GpoApply -ErrorAction SilentlyContinue | Out-Null
+          $gpoAcl = Get-Acl "AD:\$gpoDn"
+          $changed = $true
+        }
+      }
+      # The Security extension is required for the Windows Firewall policy
+      # store. Without it, Windows 7 can receive the registry value under
+      # WindowsFirewall\FirewallRules while leaving the old effective rule
+      # active.
+      $machineExtensions = '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}][{42B5FAAE-6536-11D2-AE5A-0000F87571E3}{40B6664F-4972-11D1-A7CA-0000F87571E3}][{AADCED64-746C-4633-A97C-D61349046527}{CAB54552-DEEA-4691-817E-ED4A4D1AFC72}][{827D319E-6EAC-11D2-A4EA-00C04F79F83A}{803E14A0-B4FB-11D0-A0D0-00A0C90F574B}]'
+      $policyPath = "C:\Windows\SYSVOL\domain\Policies\{$($gpo.Id.ToString().ToUpper())}"
+      $servingHost = if ([string]::IsNullOrWhiteSpace($server) -or $server -eq 'localhost') { $domain } else { $server }
+      $startupDirectory = Join-Path $policyPath 'Machine\Scripts\Startup'
+      New-Item -Path $startupDirectory -ItemType Directory -Force | Out-Null
+      $startupScriptPath = Join-Path $startupDirectory 'Infra-WinRM-Remoting.ps1'
+      $startupScript = @'
+      $ErrorActionPreference = 'Stop'
+      $desiredBasic = [bool]::Parse('{{ windows_ad_winrm_gpo_allow_basic_auth | bool | string }}')
+      $desiredUnencrypted = [bool]::Parse('{{ windows_ad_winrm_gpo_allow_unencrypted_traffic | bool | string }}')
+      $stateDirectory = Join-Path $env:ProgramData 'Infra\WinRM'
+      $statePath = Join-Path $stateDirectory 'repair-state.txt'
+      $logPath = Join-Path $stateDirectory 'repair.log'
+      $currentStep = 'initialization'
+      New-Item -Path $stateDirectory -ItemType Directory -Force | Out-Null
+      function Write-RepairState {
+          param([string]$Status, [string]$Step, [string]$Detail)
+          $timestamp = (Get-Date).ToString('s')
+          Add-Content -Path $logPath -Value "$timestamp [$Status] $Step $Detail"
+          if ($Status -eq 'Success' -or $Status -eq 'Failed') {
+              @("Status=$Status", "Step=$Step", "Detail=$Detail", "Timestamp=$timestamp") |
+                  Set-Content -Path $statePath -Encoding ASCII
+          }
+      }
+      trap {
+          $line = $_.InvocationInfo.ScriptLineNumber
+          $detail = "Step=$currentStep; Line=$line; $($_.Exception.Message)"
+          Write-RepairState -Status 'Failed' -Step 'exception' -Detail $detail
+          exit 1
+      }
+
+      Write-RepairState -Status 'Running' -Step 'start' -Detail 'WinRM repair started'
+
+      $currentStep = 'service'
+      Set-Service -Name WinRM -StartupType Automatic
+      if ((Get-Service -Name WinRM).Status -ne 'Running') {
+          Start-Service -Name WinRM
+      }
+
+      $currentStep = 'powershell-endpoints'
+      $endpoints = @(Get-PSSessionConfiguration -ErrorAction SilentlyContinue |
+          Where-Object { $_.Name -eq 'Microsoft.PowerShell' -or $_.Name -eq 'Microsoft.PowerShell32' })
+      if ($endpoints.Count -eq 0) {
+          $enableRemoting = Get-Command Enable-PSRemoting -ErrorAction SilentlyContinue
+          if ($enableRemoting -and $enableRemoting.Parameters['SkipNetworkProfileCheck']) {
+              Enable-PSRemoting -Force -SkipNetworkProfileCheck | Out-Null
+          }
+          else {
+              Enable-PSRemoting -Force | Out-Null
+          }
+          $endpoints = @(Get-PSSessionConfiguration -ErrorAction SilentlyContinue |
+              Where-Object { $_.Name -eq 'Microsoft.PowerShell' -or $_.Name -eq 'Microsoft.PowerShell32' })
+      }
+      if ($endpoints.Count -eq 0) {
+          throw 'Windows PowerShell remoting endpoints are not registered.'
+      }
+      $setSessionConfiguration = Get-Command Set-PSSessionConfiguration -ErrorAction SilentlyContinue
+      $supportsAccessMode = $false
+      if ($setSessionConfiguration -and $setSessionConfiguration.Parameters['AccessMode']) {
+          $supportsAccessMode = $true
+      }
+      # Query the registered endpoints once and converge only those returned by
+      # the legacy WSMan provider. Windows 7 commonly has Microsoft.PowerShell
+      # but no Microsoft.PowerShell32; querying a missing named endpoint can
+      # terminate the repair script even with -ErrorAction SilentlyContinue.
+      $endpointNames = @()
+      foreach ($endpoint in $endpoints) {
+          if ($endpoint.Name) { $endpointNames += [string]$endpoint.Name }
+      }
+      foreach ($name in $endpointNames) {
+          # AccessMode was added after PowerShell 2.0. Legacy endpoints are
+          # left intact; the WinRM service/listener and firewall are handled
+          # below without invoking an unsupported parameter.
+          if ($supportsAccessMode) {
+              Set-PSSessionConfiguration -Name $name -AccessMode Remote -Force | Out-Null
+          }
+      }
+
+      $currentStep = 'wsman-service-policy'
+      $basic = (Get-Item -Path 'WSMan:\localhost\Service\Auth\Basic').Value -eq 'true'
+      if ($basic -ne $desiredBasic) {
+          Set-Item -Path 'WSMan:\localhost\Service\Auth\Basic' -Value $desiredBasic
+      }
+      $unencrypted = (Get-Item -Path 'WSMan:\localhost\Service\AllowUnencrypted').Value -eq 'true'
+      if ($unencrypted -ne $desiredUnencrypted) {
+          Set-Item -Path 'WSMan:\localhost\Service\AllowUnencrypted' -Value $desiredUnencrypted
+      }
+      if (Test-Path -Path 'WSMan:\localhost\Service\Auth\CredSSP') {
+          if ((Get-Item -Path 'WSMan:\localhost\Service\Auth\CredSSP').Value -eq 'true') {
+              Set-Item -Path 'WSMan:\localhost\Service\Auth\CredSSP' -Value $false
+          }
+      }
+      if (Test-Path -Path 'WSMan:\localhost\Client\Auth\CredSSP') {
+          if ((Get-Item -Path 'WSMan:\localhost\Client\Auth\CredSSP').Value -eq 'true') {
+              Set-Item -Path 'WSMan:\localhost\Client\Auth\CredSSP' -Value $false
+          }
+      }
+      if (Test-Path -Path 'WSMan:\localhost\Service\WinRS\AllowRemoteShellAccess') {
+          Set-Item -Path 'WSMan:\localhost\Service\WinRS\AllowRemoteShellAccess' -Value $true
+      }
+
+      $currentStep = 'firewall'
+      # Windows 7/WinRM 2.0 can keep the built-in firewall rule disabled even
+      # after the policy registry has refreshed. Re-enable matching native
+      # rules through the legacy firewall CLI from the GPO-run SYSTEM script.
+      $netsh = Join-Path $env:SystemRoot 'System32\netsh.exe'
+      foreach ($ruleName in @('WINRM-HTTP-In-TCP', 'WINRM-HTTP-In-TCP-NoScope')) {
+          & $netsh advfirewall firewall set rule name=$ruleName new enable=yes action=allow remoteip=any profile=domain,private,public | Out-Null
+      }
+      # Rule names are localized on Windows 7. Use the legacy firewall COM
+      # API as a locale-independent fallback and match the effective rule by
+      # direction, protocol, and local port instead of its display name.
+      try {
+          $firewallPolicy = New-Object -ComObject HNetCfg.FwPolicy2
+          foreach ($firewallRule in @($firewallPolicy.Rules)) {
+              if ($firewallRule.Direction -eq 1 -and
+                  $firewallRule.Protocol -eq 6 -and
+                  ([string]$firewallRule.LocalPorts -match '(^|,)5985($|,)')) {
+                  $firewallRule.Enabled = $true
+                  $firewallRule.Action = 1
+                  $firewallRule.RemoteAddresses = '*'
+              }
+          }
+      } catch {
+          # Keep the task non-fatal if an older firewall provider rejects a
+          # policy-owned rule; the next GPO refresh can retry the convergence.
+      }
+      # The Security CSE can refresh the native rules after the startup script
+      # begins on Windows 7. Retry once after that refresh window.
+      Start-Sleep -Seconds 5
+      foreach ($ruleName in @('WINRM-HTTP-In-TCP', 'WINRM-HTTP-In-TCP-NoScope')) {
+          & $netsh advfirewall firewall set rule name=$ruleName new enable=yes action=allow remoteip=any profile=domain,private,public | Out-Null
+      }
+      try {
+          foreach ($firewallRule in @($firewallPolicy.Rules)) {
+              if ($firewallRule.Direction -eq 1 -and
+                  $firewallRule.Protocol -eq 6 -and
+                  ([string]$firewallRule.LocalPorts -match '(^|,)5985($|,)')) {
+                  $firewallRule.Enabled = $true
+                  $firewallRule.Action = 1
+                  $firewallRule.RemoteAddresses = '*'
+              }
+          }
+      } catch {
+          # See the first COM fallback above.
+      }
+
+      $currentStep = 'rdp-policy'
+      Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'SecurityLayer' -Type DWord -Value 0
+      Set-ItemProperty -Path 'HKLM:\SYSTEM\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name 'UserAuthentication' -Type DWord -Value 0
+      $currentStep = 'listener-validation'
+      $listener = (winrm enumerate winrm/config/listener 2>&1 | Out-String)
+      if ($listener -notmatch '(?ms)Transport = HTTP.*?Port = 5985.*?Enabled = true') {
+          throw 'The WinRM HTTP listener on TCP 5985 is not enabled after repair.'
+      }
+      Write-RepairState -Status 'Success' -Step 'complete' -Detail 'WinRM service, endpoint, listener and firewall repair completed'
+      exit 0
+      '@
+      $psscriptsPath = Join-Path $policyPath 'Machine\Scripts\psscripts.ini'
+      $startupWrapperPath = Join-Path $startupDirectory 'Infra-WinRM-Remoting.cmd'
+      $startupWrapper = @'
+      @echo off
+      setlocal
+      set "stateDirectory=%ProgramData%\Infra\WinRM"
+      set "localScript=%ProgramData%\Infra\WinRM\Infra-WinRM-Remoting.ps1"
+      set "sysvolRoot=\\__SERVING_HOST__\SYSVOL\__DOMAIN__\Policies\{__GPO_ID__}\Machine\Scripts\Startup"
+      if not exist "%sysvolRoot%\Infra-WinRM-Remoting.ps1" set "sysvolRoot=\\__DOMAIN__\SYSVOL\__DOMAIN__\Policies\{__GPO_ID__}\Machine\Scripts\Startup"
+      if not exist "%stateDirectory%" mkdir "%stateDirectory%"
+      copy /Y "%sysvolRoot%\Infra-WinRM-Remoting.ps1" "%localScript%" >nul
+      if errorlevel 1 exit /b 1
+      "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%localScript%"
+      exit /b %ERRORLEVEL%
+      '@
+      $startupWrapper = $startupWrapper.Replace('__DOMAIN__', $domain).Replace('__SERVING_HOST__', $servingHost).Replace('__GPO_ID__', $gpo.Id.ToString().ToUpper())
+      $scriptsPath = Join-Path $policyPath 'Machine\Scripts\scripts.ini'
+      $scriptsContent = "[Startup]`r`n0CmdLine=Infra-WinRM-Remoting.cmd`r`n0Parameters=`r`n"
+      $psscriptsContent = "[Startup]`r`n"
+      {% if windows_ad_wmf_enabled | bool %}
+      $psscriptsContent += "0CmdLine=Infra-WMF-5.1-Install.ps1`r`n0Parameters=`r`n"
+      {% endif %}
+      $scriptChanged = $false
+      if (-not (Test-Path $startupScriptPath) -or [System.IO.File]::ReadAllText($startupScriptPath) -ne $startupScript) {
+        [System.IO.File]::WriteAllText($startupScriptPath, $startupScript, (New-Object System.Text.UTF8Encoding($true)))
+        $scriptChanged = $true
+      }
+      if (-not (Test-Path $startupWrapperPath) -or [System.IO.File]::ReadAllText($startupWrapperPath) -ne $startupWrapper) {
+        [System.IO.File]::WriteAllText($startupWrapperPath, $startupWrapper, [System.Text.Encoding]::ASCII)
+        $scriptChanged = $true
+      }
+      if (-not (Test-Path $scriptsPath) -or [System.IO.File]::ReadAllText($scriptsPath) -ne $scriptsContent) {
+        [System.IO.File]::WriteAllText($scriptsPath, $scriptsContent, [System.Text.Encoding]::ASCII)
+        $scriptChanged = $true
+      }
+      if (-not (Test-Path $psscriptsPath) -or [System.IO.File]::ReadAllText($psscriptsPath) -ne $psscriptsContent) {
+        [System.IO.File]::WriteAllText($psscriptsPath, $psscriptsContent, [System.Text.Encoding]::Unicode)
+        $scriptChanged = $true
+      }
+      $scheduledTasksDirectory = Join-Path $policyPath 'Machine\Preferences\ScheduledTasks'
+      New-Item -Path $scheduledTasksDirectory -ItemType Directory -Force | Out-Null
+      $scheduledTasksPath = Join-Path $scheduledTasksDirectory 'ScheduledTasks.xml'
+      $bootstrapUncPath = "\\$servingHost\SYSVOL\$domain\Policies\{$($gpo.Id.ToString().ToUpper())}\Machine\Scripts\Startup\Infra-WinRM-Remoting.cmd"
+      $scheduledTaskChangedToken = '{{ windows_ad_winrm_repair_task_version }}'
+      $scheduledTaskDateToken = '{{ windows_ad_winrm_repair_task_date }}'
+      $scheduledTasksXml = @'
+      <?xml version="1.0" encoding="utf-8"?>
+      <ScheduledTasks clsid="{CC63F200-7309-4ba0-B154-A71CD118DBCC}" disabled="0">
+        <TaskV2 clsid="{D8896631-B747-47a7-84A6-C155337F3BC8}" name="__TASK_NAME__" image="2" changed="__TASK_CHANGED__" uid="{A6F8B1F2-C5D8-4F3B-9B0D-4A4E8D35A4E1}" userContext="0" removePolicy="0" desc="Repair WinRM and PowerShell remoting endpoint.">
+          <!-- GPP logonType is not the same enum as Task Scheduler's embedded
+               task logon type. Windows 7 rejects S4U at the GPP layer. -->
+          <Properties action="U" name="__TASK_NAME__" runAs="NT AUTHORITY\SYSTEM" logonType="Service Account">
+            <!-- Windows 7 Task Scheduler/GPP accepts the 1.2 task schema. -->
+            <Task version="1.2" xmlns="http://schemas.microsoft.com/windows/2004/02/mit/task">
+              <RegistrationInfo>
+                <Date>__TASK_DATE__</Date>
+                <Author>infra-ansible</Author>
+                <Description>Repair WinRM and PowerShell remoting endpoint.</Description>
+              </RegistrationInfo>
+              <Triggers>
+                <!-- RegistrationTrigger is supported by Task Scheduler 2.0
+                     on Windows 7 and avoids the ImmediateTask time-boundary
+                     bug fixed by KB977353. -->
+                <RegistrationTrigger>
+                  <Enabled>true</Enabled>
+                </RegistrationTrigger>
+                <BootTrigger>
+                  <Enabled>true</Enabled>
+                </BootTrigger>
+              </Triggers>
+              <Principals>
+                <Principal id="Author">
+                  <UserId>S-1-5-18</UserId>
+                  <RunLevel>HighestAvailable</RunLevel>
+                </Principal>
+              </Principals>
+              <Settings>
+                <MultipleInstancesPolicy>IgnoreNew</MultipleInstancesPolicy>
+                <DisallowStartIfOnBatteries>false</DisallowStartIfOnBatteries>
+                <StopIfGoingOnBatteries>false</StopIfGoingOnBatteries>
+                <AllowHardTerminate>true</AllowHardTerminate>
+                <StartWhenAvailable>true</StartWhenAvailable>
+                <RunOnlyIfNetworkAvailable>false</RunOnlyIfNetworkAvailable>
+                <AllowStartOnDemand>true</AllowStartOnDemand>
+                <Enabled>true</Enabled>
+                <Hidden>false</Hidden>
+                <RunOnlyIfIdle>false</RunOnlyIfIdle>
+                <WakeToRun>false</WakeToRun>
+                <ExecutionTimeLimit>PT15M</ExecutionTimeLimit>
+                <Priority>7</Priority>
+              </Settings>
+              <Actions Context="Author">
+                <Exec>
+                  <Command>%ComSpec%</Command>
+                  <Arguments>/c ""__BOOTSTRAP_PATH__""</Arguments>
+                  <WorkingDirectory>%SystemRoot%\System32</WorkingDirectory>
+                </Exec>
+              </Actions>
+            </Task>
+          </Properties>
+        </TaskV2>
+      </ScheduledTasks>
+      '@
+      $scheduledTasksXml = $scheduledTasksXml.Replace('__BOOTSTRAP_PATH__', $bootstrapUncPath).Replace('__TASK_NAME__', '{{ windows_ad_winrm_repair_task_name }}').Replace('__TASK_CHANGED__', $scheduledTaskChangedToken).Replace('__TASK_DATE__', $scheduledTaskDateToken)
+      $scheduledTaskChanged = $false
+      if (-not (Test-Path $scheduledTasksPath) -or [System.IO.File]::ReadAllText($scheduledTasksPath) -ne $scheduledTasksXml) {
+        [System.IO.File]::WriteAllText($scheduledTasksPath, $scheduledTasksXml, (New-Object System.Text.UTF8Encoding($true)))
+        $scheduledTaskChanged = $true
+      }
+      if ([string]$gpoObject.gPCMachineExtensionNames -ne $machineExtensions -or $scriptChanged -or $scheduledTaskChanged) {
+        $gptPath = Join-Path $policyPath 'GPT.INI'
+        $currentVersion = 0
+        if (Test-Path $gptPath) {
+          $gptContent = Get-Content $gptPath
+          $versionLine = $gptContent | Where-Object { $_ -match '^Version=(\d+)$' } | Select-Object -First 1
+          if ($versionLine) { $currentVersion = [int]$matches[1] }
+        }
+        $userVersion = [int][Math]::Floor($currentVersion / 65536)
+        $computerVersion = [int]($currentVersion - ($userVersion * 65536))
+        $newVersion = [int](($userVersion * 65536) + [Math]::Max($computerVersion + 1, 1))
+        # GPT.INI is an ANSI/ASCII INI file. Windows Group Policy rejects a
+        # UTF-16 file here with ERROR_INVALID_PARAMETER (87).
+        @('[General]', "Version=$newVersion", "displayName=$gpoName", '') | Set-Content $gptPath -Encoding ASCII
+        Set-ADObject -Identity $gpoDn -Server $server -Replace @{ gPCMachineExtensionNames=$machineExtensions; versionNumber=$newVersion }
+        $changed = $true
+      }
+
+      $authenticatedUsers = Get-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -All |
+        Where-Object { $_.Trustee.Name -eq 'Authenticated Users' }
+      $authenticatedPermission = if ($applyToAuthenticatedUsers) { 'GpoApply' } else { 'GpoRead' }
+      if ($authenticatedUsers -and $authenticatedUsers.Permission.ToString() -ne $authenticatedPermission) {
+        Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel $authenticatedPermission -Replace
+        $changed = $true
+      } elseif (-not $authenticatedUsers) {
+        Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel $authenticatedPermission
+        $changed = $true
+      }
+      foreach ($computerName in $targetComputers) {
+        $computer = Get-ADComputer -Identity $computerName -Server $server
+        $permission = Get-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -All |
+          Where-Object { $_.Trustee.Sid.Value -eq $computer.SID.Value }
+        if (-not $permission -or $permission.Permission.ToString() -ne 'GpoApply') {
+          Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName $computerName -TargetType Computer -PermissionLevel GpoApply -Replace
+          $changed = $true
+        }
+      }
+      if ([bool]::Parse('{{ windows_ad_winrm_gpo_prune_computer_permissions | bool | string }}')) {
+        $targetSids = @($targetComputers | ForEach-Object {
+          $target = Get-ADComputer -Identity $_ -Server $server -ErrorAction Stop
+          [string]$target.SID.Value
+        })
+        $knownComputerNamesBySid = @{}
+        Get-ADComputer -Filter * -Server $server -Properties SID | ForEach-Object {
+          $knownComputerNamesBySid[[string]$_.SID.Value] = $_.Name
+        }
+        $directComputerPermissions = @(Get-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -All |
+          Where-Object {
+            $sid = [string]$_.Trustee.Sid.Value
+            $sid -and $knownComputerNamesBySid.ContainsKey($sid)
+          })
+        foreach ($permission in $directComputerPermissions) {
+          $sid = [string]$permission.Trustee.Sid.Value
+          if ($targetSids -notcontains $sid) {
+            Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName $knownComputerNamesBySid[$sid] -TargetType Computer -PermissionLevel None -Replace
+            $changed = $true
+          }
+        }
+      }
+
+      foreach ($linkTarget in $linkTargets) {
+        $container = Get-ADObject -Identity $linkTarget -Server $server -Properties gPLink
+        $links = [string]$container.gPLink
+        $gpoLink = "{$($gpo.Id.ToString().ToUpper())}"
+        if ($links -notmatch [regex]::Escape($gpoLink)) {
+          # Get-GPInheritance/New-GPLink only accept domains and OUs on the
+          # legacy GroupPolicy module. AD Sites still support gpLink, so write
+          # the enabled, unenforced site link directly on the site object.
+          if ($linkTarget -match ',CN=Sites,CN=Configuration,') {
+            $siteLink = "[LDAP://CN=$gpoLink,CN=Policies,CN=System,DC=$($domain.Replace('.', ',DC='));0]"
+            Set-ADObject -Identity $linkTarget -Server $server -Replace @{ gPLink = "$links$siteLink" }
+          } else {
+            New-GPLink -Guid $gpo.Id -Target $linkTarget -LinkEnabled Yes -Enforced No -Domain $domain -Server $server | Out-Null
+          }
+          $changed = $true
+        }
+        if ($linkTarget -match ',CN=Sites,CN=Configuration,') {
+          $linkedContainer = Get-ADObject -Identity $linkTarget -Server $server -Properties gPLink
+          if ([string]$linkedContainer.gPLink -notmatch [regex]::Escape($gpoLink)) {
+            throw "GPO '$gpoName' is not linked to AD Site '$linkTarget' after convergence."
+          }
+        } else {
+          $linkedGpo = @(Get-GPInheritance -Target $linkTarget -Domain $domain -Server $server -ErrorAction Stop).GpoLinks |
+            Where-Object { $_.GpoId -eq $gpo.Id }
+          if ($linkedGpo.Count -eq 0) {
+            throw "GPO '$gpoName' is not linked to '$linkTarget' after convergence."
+          }
+        }
+      }
+
+      $Ansible.Changed = $changed
+      [pscustomobject]@{
+        GpoName = $gpoName
+        GpoId = [string]$gpo.Id
+        TargetComputers = $targetComputers
+        LinkTargets = $linkTargets
+        HttpRemoteAddresses = $httpRemote
+        HttpsEnabled = $httpsEnabled
+      } | ConvertTo-Json -Depth 6
+  register: windows_ad_winrm_gpo_result
+
+- name: Show WinRM GPO result
+  ansible.builtin.debug:
+    var: windows_ad_winrm_gpo_result.output
+  changed_when: false

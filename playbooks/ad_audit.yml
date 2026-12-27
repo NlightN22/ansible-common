@@ -1,0 +1,443 @@
+---
+- name: Build AD replication audit scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add hub DC to AD replication audit scope
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups:
+          - ad_replication_audit_scope
+          - ad_replication_hub_audit_scope
+      changed_when: false
+
+    - name: Add branch DCs to AD replication audit scope
+      ansible.builtin.add_host:
+        name: "{{ item.1 }}"
+        groups:
+          - ad_replication_audit_scope
+          - ad_replication_branch_audit_scope
+      loop: "{{ ad_replication_topology.branches | subelements('additional_dc_hosts', skip_missing=True) }}"
+      changed_when: false
+
+    - name: Add primary branch DCs to AD replication audit scope
+      ansible.builtin.add_host:
+        name: "{{ item.dc_host }}"
+        groups:
+          - ad_replication_audit_scope
+          - ad_replication_branch_audit_scope
+      loop: "{{ ad_replication_topology.branches }}"
+      changed_when: false
+
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_replication_audit_scope
+
+- name: Audit AD replication topology from the hub DC
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_replication_hub_audit_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  pre_tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Set AD replication audit variables
+      ansible.builtin.set_fact:
+        ad_replication_hub_dc: "{{ ad_replication_topology.hub.dc_host }}"
+        ad_replication_audit_dfsr_backlog: "{{ ad_replication_topology.audit.dfsr_backlog }}"
+        ad_replication_audit_showrepl_all: "{{ ad_replication_topology.audit.showrepl_all }}"
+        ad_replication_gpo_name: "{{ ad_replication_topology.audit.gpo_name }}"
+        ad_replication_branch_sites: "{{ ad_replication_topology.branches }}"
+        ad_replication_dns_records: "{{ ad_replication_topology.audit.dns_records | default([]) }}"
+        ad_replication_cleanup_branch_connections: "{{ ad_replication_topology.cleanup.branch_connections | default(true) }}"
+
+  tasks:
+    - name: Collect AD Sites, KCC, replication, DFSR, and GPO state
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Continue'
+        Import-Module ActiveDirectory -ErrorAction Stop
+
+        $domain = '{{ windows_domain_dns_name }}'
+        $configurationPartition = 'CN=Configuration,' + ((($domain -split '\.') | ForEach-Object { 'DC=' + $_ }) -join ',')
+        $hubDc = '{{ ad_replication_hub_dc }}'
+        $gpoName = '{{ ad_replication_gpo_name }}'
+        $auditDfsrBacklog = [System.Convert]::ToBoolean('{{ ad_replication_audit_dfsr_backlog | bool | string }}')
+        $auditShowReplAll = [System.Convert]::ToBoolean('{{ ad_replication_audit_showrepl_all | bool | string }}')
+        $auditBranchConnectionCleanup = [System.Convert]::ToBoolean('{{ ad_replication_cleanup_branch_connections | bool | string }}')
+        $branches = ConvertFrom-Json @'
+        {{ ad_replication_branch_sites | to_json }}
+        '@
+        $dnsRecordsToAudit = ConvertFrom-Json @'
+        {{ ad_replication_dns_records | to_json }}
+        '@
+
+        $siteLinks = @(
+          Get-ADReplicationSiteLink -Filter * -Properties SitesIncluded,Cost,ReplicationFrequencyInMinutes |
+            Sort-Object Name |
+            Select-Object Name,Cost,ReplicationFrequencyInMinutes,@{
+              Name = 'SitesIncluded'
+              Expression = { @($_.SitesIncluded | ForEach-Object { ($_ -split ',')[0] -replace '^CN=' }) }
+            }
+        )
+
+        $branchSiteNames = @($branches | ForEach-Object { [string]$_.name })
+        $branchSiteLinkViolations = @(
+          $siteLinks |
+            ForEach-Object {
+              $includedBranchSites = @($_.SitesIncluded | Where-Object { $_ -in $branchSiteNames })
+              if ($includedBranchSites.Count -gt 1) {
+                [PSCustomObject]@{
+                  Name = $_.Name
+                  BranchSitesIncluded = $includedBranchSites
+                }
+              }
+            }
+        )
+
+        function Get-SiteFromServerDn {
+          param([string]$ServerDn)
+          if ([string]::IsNullOrWhiteSpace($ServerDn)) {
+            return ''
+          }
+          $serversMarker = ',CN=Servers,CN='
+          $sitesMarker = ',CN=Sites,'
+          $serversIndex = $ServerDn.IndexOf($serversMarker, [System.StringComparison]::OrdinalIgnoreCase)
+          if ($serversIndex -lt 0) {
+            return ''
+          }
+          $siteStart = $serversIndex + $serversMarker.Length
+          $sitesIndex = $ServerDn.IndexOf($sitesMarker, $siteStart, [System.StringComparison]::OrdinalIgnoreCase)
+          if ($sitesIndex -lt 0) {
+            return ''
+          }
+          return $ServerDn.Substring($siteStart, $sitesIndex - $siteStart)
+        }
+
+        $connections = @(
+          Get-ADReplicationConnection -Filter * -Properties * |
+            Sort-Object Name |
+            ForEach-Object {
+              [PSCustomObject]@{
+                Name = $_.Name
+                SourceServer = [string]$_.ReplicateFromDirectoryServer
+                DestinationServer = [string]$_.ReplicateToDirectoryServer
+                EnabledConnection = [bool]$_.EnabledConnection
+                GeneratedByKcc = [bool]$_.GeneratedByKcc
+                AutoGenerated = [bool]$_.AutoGenerated
+              }
+            }
+        )
+
+        $branchConnectionViolations = @()
+        if ($auditBranchConnectionCleanup) {
+          $branchConnectionViolations = @(
+            $connections |
+              ForEach-Object {
+                $sourceSite = Get-SiteFromServerDn -ServerDn ([string]$_.SourceServer)
+                $destinationSite = Get-SiteFromServerDn -ServerDn ([string]$_.DestinationServer)
+                if ($sourceSite -in $branchSiteNames -and
+                    $destinationSite -in $branchSiteNames -and
+                    $sourceSite -ne $destinationSite) {
+                  [PSCustomObject]@{
+                    Name = $_.Name
+                    SourceSite = $sourceSite
+                    DestinationSite = $destinationSite
+                    SourceServer = $_.SourceServer
+                    DestinationServer = $_.DestinationServer
+                  }
+                }
+              }
+          )
+        }
+
+        $dcs = @(
+          Get-ADDomainController -Filter * |
+            Sort-Object HostName |
+            Select-Object HostName,Site,IPv4Address,IsGlobalCatalog,OperatingSystem
+        )
+
+        $partnerMetadata = @(
+          Get-ADReplicationPartnerMetadata -Target $domain -Scope Domain -Partition $configurationPartition |
+            Sort-Object Server,Partner |
+            Select-Object Server,Partner,Partition,LastReplicationSuccess,LastReplicationResult,ConsecutiveReplicationFailures
+        )
+
+        $dfsrBacklog = @()
+        if ($auditDfsrBacklog) {
+          $branchDcs = @(
+            $branches |
+              ForEach-Object {
+                [string]$_.dc_host
+                @($_.additional_dc_hosts) | ForEach-Object { [string]$_ }
+              } |
+              Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+              Sort-Object -Unique
+          )
+          $dfsrTool = Get-Command dfsrdiag.exe -ErrorAction SilentlyContinue
+          foreach ($branchDcFqdn in $branchDcs) {
+            $branchDc = ($branchDcFqdn -split '\.')[0]
+            $hubShort = ($hubDc -split '\.')[0]
+            if ($null -eq $dfsrTool) {
+              $rawBacklog = 'dfsrdiag.exe is not installed on the audit host.'
+            } else {
+              $rawBacklog = (& $dfsrTool.Source Backlog /rgname:"Domain System Volume" /rfname:"SYSVOL Share" /smem:$hubShort /rmem:$branchDc 2>&1 | Out-String)
+            }
+            $backlogText = $rawBacklog.Trim()
+            $dfsrBacklog += [PSCustomObject]@{
+              Source = $hubShort
+              Destination = $branchDc
+              Healthy = ($backlogText -match '(?im)No Backlog' -and $backlogText -notmatch '(?im)\[ERROR\]|Operation Failed|not installed')
+              Output = $backlogText
+            }
+          }
+        }
+
+        $gpoState = $null
+        try {
+          Import-Module GroupPolicy -ErrorAction Stop
+          $gpo = Get-GPO -Name $gpoName -ErrorAction Stop
+          $gpoState = [PSCustomObject]@{
+            Exists = $true
+            DisplayName = $gpo.DisplayName
+            Id = [string]$gpo.Id
+            ModificationTime = $gpo.ModificationTime
+          }
+        } catch {
+          $gpoState = [PSCustomObject]@{
+            Exists = $false
+            Error = $_.Exception.Message
+          }
+        }
+
+        $dnsRecords = @()
+        foreach ($recordSet in @($dnsRecordsToAudit)) {
+          $zoneName = [string]$recordSet.zone_name
+          $recordName = [string]$recordSet.name
+          $desiredAddresses = @(
+            @($recordSet.desired_addresses) |
+              ForEach-Object { [string]$_ } |
+              Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+              Sort-Object -Unique
+          )
+          $currentAddresses = @(
+            Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+              Sort-Object -Unique
+          )
+          $dnsRecords += [PSCustomObject]@{
+            ZoneName = $zoneName
+            Name = $recordName
+            DesiredAddresses = $desiredAddresses
+            CurrentAddresses = $currentAddresses
+            MatchesDesired = (@(Compare-Object -ReferenceObject $desiredAddresses -DifferenceObject $currentAddresses).Count -eq 0)
+          }
+        }
+
+        $showReplCsv = (& repadmin /showrepl $(if ($auditShowReplAll) { '*' } else { 'localhost' }) /csv 2>&1 | Out-String).Trim()
+        $showReplRows = @(
+          $showReplCsv |
+            ConvertFrom-Csv |
+            Where-Object { $_.showrepl_COLUMNS -eq 'showrepl_INFO' }
+        )
+        $showReplFailures = @(
+          $showReplRows |
+            Where-Object { [int]($_.'Number of Failures') -ne 0 } |
+            Select-Object 'Destination DSA Site','Destination DSA','Naming Context','Source DSA Site','Source DSA','Number of Failures','Last Failure Time','Last Success Time','Last Failure Status'
+        )
+
+        [PSCustomObject]@{
+          Sites = @(Get-ADReplicationSite -Filter * | Sort-Object Name | Select-Object Name)
+          Subnets = @(Get-ADReplicationSubnet -Filter * -Properties Site | Sort-Object Name | Select-Object Name,@{Name='Site';Expression={($_.Site -split ',')[0] -replace '^CN='}})
+          SiteLinks = $siteLinks
+          DomainControllers = $dcs
+          Connections = $connections
+          BranchSiteLinkViolations = $branchSiteLinkViolations
+          BranchConnectionViolations = $branchConnectionViolations
+          ConfigurationPartitionPartners = $partnerMetadata
+          ReplicationSummary = (& repadmin /replsummary * /bysrc /bydest 2>&1 | Out-String).Trim()
+          ShowReplCsv = $showReplCsv
+          ShowReplFailures = $showReplFailures
+          DfsrBacklog = $dfsrBacklog
+          DnsRecords = $dnsRecords
+          Gpo = $gpoState
+        } | ConvertTo-Json -Depth 8
+      register: ad_replication_audit
+      changed_when: false
+
+    - name: Show AD replication audit result
+      ansible.builtin.debug:
+        var: ad_replication_audit.stdout
+
+    - name: Validate audited AD DNS records
+      ansible.builtin.assert:
+        that:
+          - ((ad_replication_audit.stdout | from_json).DnsRecords | default([]) | selectattr('MatchesDesired', 'equalto', false) | list | length) == 0
+        fail_msg: "AD DNS records do not match the selected AD model."
+      ignore_errors: "{{ ad_audit_continue_on_validation_failure | default(false) | bool }}"
+
+    - name: Validate AD replication star topology
+      ansible.builtin.assert:
+        that:
+          - (((ad_replication_audit.stdout | from_json).BranchSiteLinkViolations | default([])) | length) == 0
+          - (((ad_replication_audit.stdout | from_json).BranchConnectionViolations | default([])) | length) == 0
+        fail_msg: "AD replication topology is not a strict hub-and-spoke star."
+      ignore_errors: "{{ ad_audit_continue_on_validation_failure | default(false) | bool }}"
+
+    - name: Validate hub DC local replication
+      ansible.builtin.assert:
+        that:
+          - (((ad_replication_audit.stdout | from_json).ShowReplFailures | default([])) | length) == 0
+        fail_msg: "Hub DC local AD replication healthcheck failed."
+      ignore_errors: "{{ ad_audit_continue_on_validation_failure | default(false) | bool }}"
+
+    - name: Validate DFSR backlog for every non-hub DC
+      when: ad_replication_audit_dfsr_backlog | bool
+      ansible.builtin.assert:
+        that:
+          - (((ad_replication_audit.stdout | from_json).DfsrBacklog | default([])) | length) > 0
+          - (((ad_replication_audit.stdout | from_json).DfsrBacklog | default([]) | selectattr('Healthy', 'equalto', false) | list) | length) == 0
+        fail_msg: "DFSR SYSVOL backlog audit failed for one or more domain controllers."
+      ignore_errors: "{{ ad_audit_continue_on_validation_failure | default(false) | bool }}"
+
+- name: Audit local SYSVOL and GPO application on branch DCs
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_replication_branch_audit_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  pre_tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Set AD replication branch audit variables
+      ansible.builtin.set_fact:
+        ad_replication_gpo_name: "{{ ad_replication_topology.audit.gpo_name }}"
+        ad_replication_dns_records: "{{ ad_replication_topology.audit.dns_records | default([]) }}"
+
+  tasks:
+    - name: Check local SYSVOL, DFSR service, and published GPO artifacts
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Continue'
+        $gpoName = '{{ ad_replication_gpo_name }}'
+        $domain = '{{ windows_domain_dns_name }}'
+        $dnsRecordsToAudit = ConvertFrom-Json @'
+        {{ ad_replication_dns_records | to_json }}
+        '@
+        $gpoExists = $false
+        $gpoLinked = $false
+        $gpoFilesValid = $false
+        $gpoId = ''
+        $gpoError = ''
+        try {
+          Import-Module ActiveDirectory -ErrorAction Stop
+          Import-Module GroupPolicy -ErrorAction Stop
+          $gpo = Get-GPO -Name $gpoName -Domain $domain -Server localhost -ErrorAction Stop
+          $gpoExists = $true
+          $gpoId = $gpo.Id.ToString().ToUpper()
+          $gpoDn = "CN={$gpoId},CN=Policies,CN=System,DC=$($domain.Replace('.', ',DC='))"
+          $domainObject = Get-ADObject -Identity "DC=$($domain.Replace('.', ',DC='))" -Server localhost -Properties gPLink
+          $gpoLinked = [string]$domainObject.gPLink -match [regex]::Escape($gpoId)
+          $policyPath = "C:\Windows\SYSVOL\domain\Policies\{$gpoId}"
+          $filesPath = Join-Path $policyPath 'User\Preferences\Files\Files.xml'
+          $profilePath = "C:\Windows\SYSVOL\domain\scripts\Microsoft.PowerShell_profile.ps1"
+          $gpoObject = Get-ADObject -Identity $gpoDn -Server localhost -Properties gPCUserExtensionNames
+          $hasFilesExtension = [string]$gpoObject.gPCUserExtensionNames -match '3BAE7E51-E3F4-41D0-853D-9BB9FD47605F'
+          if ((Test-Path $filesPath) -and (Test-Path $profilePath) -and $hasFilesExtension) {
+            try {
+              [xml](Get-Content -Raw $filesPath) | Out-Null
+              $gpoFilesValid = $true
+            } catch {
+              $gpoError = "Files.xml is not valid XML: $($_.Exception.Message)"
+            }
+          } else {
+            $gpoError = "Missing GPO SYSVOL files or User GPP Files extension."
+          }
+        } catch {
+          $gpoError = $_.Exception.Message
+        }
+        $gpoPublished = $gpoExists -and $gpoLinked -and $gpoFilesValid
+        $showReplCsv = (& repadmin /showrepl localhost /csv 2>&1 | Out-String).Trim()
+        $showReplRows = @(
+          $showReplCsv |
+            ConvertFrom-Csv |
+            Where-Object { $_.showrepl_COLUMNS -eq 'showrepl_INFO' }
+        )
+        $showReplFailures = @(
+          $showReplRows |
+            Where-Object { [int]($_.'Number of Failures') -ne 0 } |
+            Select-Object 'Destination DSA Site','Destination DSA','Naming Context','Source DSA Site','Source DSA','Number of Failures','Last Failure Time','Last Success Time','Last Failure Status'
+        )
+        $dnsRecords = @()
+        foreach ($recordSet in @($dnsRecordsToAudit)) {
+          $zoneName = [string]$recordSet.zone_name
+          $recordName = [string]$recordSet.name
+          $desiredAddresses = @(
+            @($recordSet.desired_addresses) |
+              ForEach-Object { [string]$_ } |
+              Where-Object { -not [string]::IsNullOrWhiteSpace($_) } |
+              Sort-Object -Unique
+          )
+          $currentAddresses = @(
+            Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+              Sort-Object -Unique
+          )
+          $dnsRecords += [PSCustomObject]@{
+            ZoneName = $zoneName
+            Name = $recordName
+            DesiredAddresses = $desiredAddresses
+            CurrentAddresses = $currentAddresses
+            MatchesDesired = (@(Compare-Object -ReferenceObject $desiredAddresses -DifferenceObject $currentAddresses).Count -eq 0)
+          }
+        }
+        [PSCustomObject]@{
+          Hostname = $env:COMPUTERNAME
+          SysvolExists = Test-Path -LiteralPath 'C:\Windows\SYSVOL\domain'
+          DfsrService = Get-Service -Name DFSR -ErrorAction SilentlyContinue | Select-Object Name,Status,StartType
+          GpoName = $gpoName
+          GpoExists = $gpoExists
+          GpoLinked = $gpoLinked
+          GpoFilesValid = $gpoFilesValid
+          GpoPublished = $gpoPublished
+          GpoId = $gpoId
+          GpoError = $gpoError
+          ShowReplCsv = $showReplCsv
+          ShowReplFailures = $showReplFailures
+          DnsRecords = $dnsRecords
+        } | ConvertTo-Json -Depth 5
+      register: ad_branch_audit
+      changed_when: false
+
+    - name: Show branch DC local audit result
+      ansible.builtin.debug:
+        var: ad_branch_audit.stdout
+
+    - name: Validate branch DC local replication and DNS
+      ansible.builtin.assert:
+        that:
+          - ((ad_branch_audit.stdout | from_json).SysvolExists | bool)
+          - ((ad_branch_audit.stdout | from_json).GpoPublished | bool)
+          - (((ad_branch_audit.stdout | from_json).ShowReplFailures | default([])) | length) == 0
+          - (((ad_branch_audit.stdout | from_json).DnsRecords | default([]) | selectattr('MatchesDesired', 'equalto', false) | list) | length) == 0
+        fail_msg: "Branch DC local AD replication, SYSVOL, required GPO, or DNS healthcheck failed."
+      ignore_errors: "{{ ad_audit_continue_on_validation_failure | default(false) | bool }}"
+
+- name: Audit AD controller network identity
+  ansible.builtin.import_playbook: ad_network_identity_audit.yml

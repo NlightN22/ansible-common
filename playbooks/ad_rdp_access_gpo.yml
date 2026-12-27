@@ -1,0 +1,11 @@
+---
+- name: Configure target-specific RDP access GPOs
+  hosts: "{{ target_group | default(ad_rdp_access_gpo_default_target_group) }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  tasks:
+    - name: Configure target-specific RDP access GPOs
+      ansible.builtin.include_role:
+        name: ansible_common.core.windows_ad_rdp_access_gpo
+      when: windows_ad_rdp_access_gpo_enabled | default(true) | bool

@@ -1,0 +1,7 @@
+---
+windows_ad_rdp_access_gpo_enabled: true
+windows_ad_rdp_access_gpo_domain: "{{ windows_domain_dns_name }}"
+windows_ad_rdp_access_gpo_server: localhost
+windows_ad_rdp_access_gpo_link_target: >-
+  OU=servers,DC={{ windows_ad_rdp_access_gpo_domain | replace('.', ',DC=') }}
+windows_ad_rdp_access_gpo_targets: []

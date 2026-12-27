@@ -1,0 +1,78 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ target_group | mandatory }}"
+
+- name: Configure AD DNS default forwarders
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  pre_tasks:
+    - name: Load selected DNS model
+      ansible.builtin.include_vars:
+        file: >-
+          {{ inventory_env_dir | default(infrastructure_default_inventory_env_dir)
+             }}/models/dns/{{ dns_model_id | mandatory }}.yml
+
+  tasks:
+    - name: Validate default forwarder inventory data
+      ansible.builtin.assert:
+        that:
+          - dns_topology.default_forwarders is defined
+          - dns_topology.default_forwarders | length > 0
+          - dns_topology.use_root_hint is defined
+        fail_msg: "The selected DNS model must define default forwarders and root-hint policy."
+
+    - name: Configure DNS default forwarders
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $desiredForwarders = @({{ dns_topology.default_forwarders | map('to_json') | join(', ') }})
+        $desiredUseRootHint = [System.Convert]::ToBoolean('{{ dns_topology.use_root_hint | bool | string }}')
+
+        $current = Get-DnsServerForwarder
+        $currentForwarders = @(
+          $current.IPAddress |
+            ForEach-Object { [string]$_ } |
+            Where-Object { $_ -ne '' }
+        )
+        $currentUseRootHint = [bool]$current.UseRootHint
+
+        $missing = @($desiredForwarders | Where-Object { $_ -notin $currentForwarders })
+        $extra = @($currentForwarders | Where-Object { $_ -notin $desiredForwarders })
+        $sameOrder = ($currentForwarders.Count -eq $desiredForwarders.Count)
+
+        if ($sameOrder) {
+          for ($i = 0; $i -lt $desiredForwarders.Count; $i++) {
+            if ($currentForwarders[$i] -ne $desiredForwarders[$i]) {
+              $sameOrder = $false
+              break
+            }
+          }
+        }
+
+        $changed = $false
+        if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or -not $sameOrder -or $currentUseRootHint -ne $desiredUseRootHint) {
+          Set-DnsServerForwarder -IPAddress $desiredForwarders -UseRootHint $desiredUseRootHint
+          $changed = $true
+        }
+
+        $updated = Get-DnsServerForwarder
+        [PSCustomObject]@{
+          Changed = $changed
+          Forwarders = @(
+            $updated.IPAddress |
+              ForEach-Object { [string]$_ } |
+              Where-Object { $_ -ne '' }
+          )
+          UseRootHint = [bool]$updated.UseRootHint
+          Timeout = [int]$updated.Timeout
+        } | ConvertTo-Json -Compress
+      register: dns_default_forwarders_apply
+      changed_when: (dns_default_forwarders_apply.stdout | from_json).Changed | bool
+
+    - name: Show DNS default forwarders
+      ansible.builtin.debug:
+        var: dns_default_forwarders_apply.stdout
+      changed_when: false

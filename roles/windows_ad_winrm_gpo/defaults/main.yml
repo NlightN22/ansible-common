@@ -1,0 +1,33 @@
+---
+windows_ad_winrm_gpo_enabled: true
+windows_ad_winrm_gpo_domain: "{{ windows_domain_dns_name }}"
+windows_ad_winrm_gpo_server: localhost
+windows_ad_winrm_gpo_name: Infra - Enable WinRM - Pilot
+windows_ad_winrm_gpo_comment: Managed by infra-ansible.
+windows_ad_winrm_gpo_link_targets: []
+windows_ad_winrm_gpo_target_computer_names: []
+windows_ad_winrm_gpo_apply_to_authenticated_users: false
+windows_ad_winrm_gpo_http_remote_addresses: []
+windows_ad_winrm_gpo_https_enabled: false
+windows_ad_winrm_gpo_https_remote_addresses: []
+windows_ad_winrm_gpo_https_certificate_thumbprint: ''
+windows_ad_winrm_gpo_remove_firewall_rule_ids: []
+windows_ad_winrm_gpo_recovery_broad_http_enabled: false
+windows_ad_winrm_gpo_allow_unencrypted_traffic: false
+windows_ad_winrm_gpo_allow_basic_auth: false
+windows_ad_winrm_gpo_prune_computer_permissions: false
+windows_ad_winrm_repair_task_version: '2026-08-19-10'
+windows_ad_winrm_repair_task_date: '2026-08-19T10:00:00'
+windows_ad_winrm_repair_task_name: Infra-WinRM-GPO-Repair
+windows_ad_wmf_enabled: false
+windows_ad_wmf_package_name: Win7AndW2K8R2-KB3191566-x64.zip
+windows_ad_wmf_package_source: ''
+windows_ad_wmf_x64_package_name: Win7AndW2K8R2-KB3191566-x64.zip
+windows_ad_wmf_x64_package_sha256: f383c34aa65332662a17d95409a2ddedadceda74427e35d05024cd0a6a2fa647
+windows_ad_wmf_x86_package_name: Win7-KB3191566-x86.zip
+windows_ad_wmf_x86_package_sha256: eb7e2c4ce2c6cb24206474a6cb8610d9f4bd3a9301f1cd8963b4ff64e529f563
+windows_ad_wmf_target_computer_names: []
+windows_ad_wmf_allow_restart: false
+windows_ad_wmf_gpo_name: Infra Install WMF 5.1
+windows_ad_wmf_gpo_comment: Managed by infra-ansible; staged WMF 5.1 rollout.
+windows_ad_wmf_gpo_link_targets: "{{ windows_ad_winrm_gpo_link_targets }}"

@@ -1,0 +1,251 @@
+---
+- name: Build SYSVOL domain-apex audit scope from the selected AD model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+
+  tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add hub DC to SYSVOL audit scope
+      when: ad_replication_topology.hub.dc_host not in (sysvol_audit_excluded_hosts | default([]))
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups: sysvol_audit_scope
+      changed_when: false
+
+    - name: Add branch DCs to SYSVOL audit scope
+      when: item.dc_host not in (sysvol_audit_excluded_hosts | default([]))
+      ansible.builtin.add_host:
+        name: "{{ item.dc_host }}"
+        groups: sysvol_audit_scope
+      loop: "{{ ad_replication_topology.branches }}"
+      changed_when: false
+
+    - name: Add additional branch DCs to SYSVOL audit scope
+      when: item.1 not in (sysvol_audit_excluded_hosts | default([]))
+      ansible.builtin.add_host:
+        name: "{{ item.1 }}"
+        groups: sysvol_audit_scope
+      loop: "{{ ad_replication_topology.branches | subelements('additional_dc_hosts', skip_missing=True) }}"
+      changed_when: false
+
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: sysvol_audit_scope
+
+- name: Audit SYSVOL domain-apex DNS and share access on every DC
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&sysvol_audit_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+    sysvol_audit_run_gpupdate: false
+    sysvol_audit_dfsr_event_hours: 24
+
+  pre_tasks:
+    - name: Load AD replication topology model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Set SYSVOL audit variables
+      ansible.builtin.set_fact:
+        sysvol_audit_domain: "{{ ad_replication_topology.domain_dns_name }}"
+        sysvol_audit_expected_apex_addresses: "{{ ad_replication_topology.audit.sysvol_domain_apex.expected_addresses | default([]) }}"
+        sysvol_audit_forbidden_apex_addresses: "{{ ad_replication_topology.audit.sysvol_domain_apex.forbidden_addresses | default([]) }}"
+
+  tasks:
+    - name: Collect local SYSVOL domain-apex audit state
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module DnsServer -ErrorAction Stop
+
+        $domain = '{{ sysvol_audit_domain }}'
+        $runGpupdate = [System.Convert]::ToBoolean('{{ sysvol_audit_run_gpupdate | bool | string }}')
+        $dfsrEventStart = (Get-Date).AddHours(-[int]{{ sysvol_audit_dfsr_event_hours | int }})
+        $expected = @([string[]](ConvertFrom-Json '{{ sysvol_audit_expected_apex_addresses | to_json }}')) |
+          Sort-Object -Unique
+        $forbidden = @([string[]](ConvertFrom-Json '{{ sysvol_audit_forbidden_apex_addresses | to_json }}')) |
+          Sort-Object -Unique
+        $sysvolRoot = 'C:\Windows\SYSVOL\domain\Policies'
+        $gptIniChecks = @()
+        try {
+          Import-Module GroupPolicy -ErrorAction Stop
+          $gpos = @(Get-GPO -All -Domain $domain -Server $env:COMPUTERNAME -ErrorAction Stop)
+          foreach ($gpo in $gpos) {
+            $guid = '{' + $gpo.Id.ToString().ToUpper() + '}'
+            $localPath = Join-Path (Join-Path $sysvolRoot $guid) 'GPT.INI'
+            $domainPath = "\\$domain\SYSVOL\$domain\Policies\$guid\GPT.INI"
+            $issues = @()
+            $version = $null
+            $encoding = 'Missing'
+            if (-not (Test-Path -LiteralPath $localPath)) {
+              $issues += 'LocalGPTIniMissing'
+            } else {
+              $bytes = [IO.File]::ReadAllBytes($localPath)
+              if ($bytes.Length -ge 2 -and (($bytes[0] -eq 255 -and $bytes[1] -eq 254) -or ($bytes[0] -eq 254 -and $bytes[1] -eq 255))) {
+                $encoding = 'UTF16Bom'
+                $issues += 'Utf16Bom'
+              } elseif ($bytes.Length -ge 3 -and $bytes[0] -eq 239 -and $bytes[1] -eq 187 -and $bytes[2] -eq 191) {
+                $encoding = 'Utf8Bom'
+                $issues += 'Utf8Bom'
+              } else {
+                $encoding = 'AnsiCompatible'
+              }
+              if ($bytes.Length -gt 0 -and $bytes[0] -eq 63) {
+                $issues += 'LeadingQuestionMark'
+              }
+              $content = [Text.Encoding]::Default.GetString($bytes)
+              $versionMatch = [regex]::Match($content, '(?im)^Version=(\d+)\s*$')
+              if ($versionMatch.Success) {
+                $version = [int64]$versionMatch.Groups[1].Value
+              } else {
+                $issues += 'VersionMissingOrInvalid'
+              }
+            }
+            if (-not (Test-Path -LiteralPath $domainPath)) {
+              $issues += 'DomainSysvolGPTIniMissing'
+            }
+            $expectedVersion = [int64]$gpo.Computer.DSVersion
+            $observedComputerVersion = if ($null -ne $version) { $version -band 65535 } else { $null }
+            if ($null -ne $observedComputerVersion -and $observedComputerVersion -ne $expectedVersion) {
+              $issues += 'VersionMismatch'
+            }
+            $gptIniChecks += [PSCustomObject]@{
+              DisplayName = $gpo.DisplayName
+              Id = $guid
+              Encoding = $encoding
+              Version = $version
+              ObservedComputerVersion = $observedComputerVersion
+              ExpectedComputerVersion = $expectedVersion
+              Issues = @($issues | Sort-Object -Unique)
+              Healthy = (@($issues).Count -eq 0)
+            }
+          }
+        } catch {
+          $gptIniChecks += [PSCustomObject]@{
+            Healthy = $false
+            Issues = @('GpoEnumerationFailed')
+            Error = $_.Exception.Message
+          }
+        }
+        $dfsrService = Get-Service -Name DFSR -ErrorAction SilentlyContinue
+        $dfsrFolders = @(
+          Get-CimInstance -Namespace 'root\microsoftdfs' -ClassName DfsrReplicatedFolderInfo -ErrorAction SilentlyContinue |
+            Select-Object ReplicatedFolderName,State,LastErrorCode,LastErrorMessage
+        )
+        $dfsrConnections = @(
+          Get-CimInstance -Namespace 'root\microsoftdfs' -ClassName DfsrConnectionInfo -ErrorAction SilentlyContinue |
+            Select-Object PartnerName,PartnerGuid,ConnectionGuid,Inbound,State,LastErrorCode
+        )
+        $dfsrEvents = @(
+          Get-WinEvent -FilterHashtable @{ LogName = 'DFS Replication'; StartTime = $dfsrEventStart } -ErrorAction SilentlyContinue |
+            Where-Object { $_.Id -in @(4004,4008,4012,4202,4204,4612,5002,5014) } |
+            Select-Object TimeCreated,Id,LevelDisplayName,Message
+        )
+        $gpupdateExitCode = $null
+        $gpupdateOutput = ''
+        if ($runGpupdate) {
+          $gpupdateOutput = (& gpupdate.exe /target:computer /force /wait:30 2>&1 | Out-String).Trim()
+          $gpupdateExitCode = [int]$LASTEXITCODE
+        }
+        $records = @(
+          Get-DnsServerResourceRecord -ZoneName $domain -RRType A -ErrorAction Stop |
+            Where-Object { $_.HostName -eq '@' } |
+            ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+            Sort-Object -Unique
+        )
+        $public = @(
+          $records | Where-Object {
+            $address = [System.Net.IPAddress]::Parse($_)
+            $bytes = $address.GetAddressBytes()
+            -not (
+              ($bytes[0] -eq 10) -or
+              ($bytes[0] -eq 172 -and $bytes[1] -ge 16 -and $bytes[1] -le 31) -or
+              ($bytes[0] -eq 192 -and $bytes[1] -eq 168)
+            )
+          }
+        )
+        $expectedCheck = if ($expected.Count -gt 0) {
+          @(Compare-Object -ReferenceObject $expected -DifferenceObject $records).Count -eq 0
+        } else { $null }
+        $forbiddenCheck = @($records | Where-Object { $_ -in $forbidden })
+        [pscustomobject]@{
+          Hostname = $env:COMPUTERNAME
+          Domain = $domain
+          ApexAddresses = $records
+          ExpectedAddresses = $expected
+          MatchesExpected = $expectedCheck
+          PublicAddresses = $public
+          ForbiddenAddresses = $forbiddenCheck
+          SysvolPathExists = Test-Path -LiteralPath 'C:\Windows\SYSVOL\domain'
+          SysvolShareExists = [bool](Get-SmbShare -Name SYSVOL -ErrorAction SilentlyContinue)
+          NetlogonShareExists = [bool](Get-SmbShare -Name NETLOGON -ErrorAction SilentlyContinue)
+          DomainSysvolAccessible = Test-Path -LiteralPath "\\$domain\SYSVOL\$domain"
+          DfsrStatus = if ($null -ne $dfsrService) { $dfsrService.Status.ToString() } else { 'Missing' }
+          DfsrFolders = $dfsrFolders
+          DfsrConnections = $dfsrConnections
+          DfsrEvents = $dfsrEvents
+          GptIniChecks = $gptIniChecks
+          GpupdateRequested = $runGpupdate
+          GpupdateExitCode = $gpupdateExitCode
+          GpupdateOutput = $gpupdateOutput
+        } | ConvertTo-Json -Depth 5
+      register: sysvol_audit_result
+      changed_when: false
+
+    - name: Show SYSVOL domain-apex audit result
+      when: sysvol_audit_result.stdout is defined
+      ansible.builtin.debug:
+        var: sysvol_audit_result.stdout
+
+    - name: Validate local SYSVOL domain-apex state
+      when: sysvol_audit_result.stdout is defined
+      ansible.builtin.assert:
+        that:
+          - ((sysvol_audit_result.stdout | from_json).PublicAddresses | length) == 0
+          - ((sysvol_audit_result.stdout | from_json).ForbiddenAddresses | length) == 0
+          - ((sysvol_audit_result.stdout | from_json).SysvolPathExists | bool)
+          - ((sysvol_audit_result.stdout | from_json).SysvolShareExists | bool)
+          - ((sysvol_audit_result.stdout | from_json).NetlogonShareExists | bool)
+          - ((sysvol_audit_result.stdout | from_json).DomainSysvolAccessible | bool)
+          - ((sysvol_audit_result.stdout | from_json).DfsrStatus | lower) == 'running'
+          - ((sysvol_audit_result.stdout | from_json).MatchesExpected is none or (sysvol_audit_result.stdout | from_json).MatchesExpected | bool)
+        fail_msg: "SYSVOL domain-apex audit failed on {{ inventory_hostname }}."
+
+    - name: Validate GPO GPT.INI encoding and version state
+      when: sysvol_audit_result.stdout is defined
+      ansible.builtin.assert:
+        that:
+          - (((sysvol_audit_result.stdout | from_json).GptIniChecks | default([]) | selectattr('Healthy', 'equalto', false) | list) | length) == 0
+        fail_msg: >-
+          GPO GPT.INI audit failed on {{ inventory_hostname }}. Check the
+          structured result for missing files, BOMs, encoding, or version drift.
+
+    - name: Validate DFSR SYSVOL runtime state
+      when: sysvol_audit_result.stdout is defined
+      ansible.builtin.assert:
+        that:
+          - (((sysvol_audit_result.stdout | from_json).DfsrFolders | default([]) | selectattr('State', 'ne', 4) | list) | length) == 0
+          - (((sysvol_audit_result.stdout | from_json).DfsrFolders | default([]) | selectattr('LastErrorCode', 'defined') | selectattr('LastErrorCode', 'ne', 0) | list) | length) == 0
+          - (((sysvol_audit_result.stdout | from_json).DfsrConnections | default([]) | selectattr('Inbound', 'equalto', true) | selectattr('State', 'ne', 1) | list) | length) == 0
+          - (((sysvol_audit_result.stdout | from_json).DfsrConnections | default([]) | selectattr('Inbound', 'equalto', true) | selectattr('LastErrorCode', 'defined') | selectattr('LastErrorCode', 'ne', 0) | list) | length) == 0
+          - (((sysvol_audit_result.stdout | from_json).DfsrEvents | default([])) | length) == 0
+        fail_msg: >-
+          DFSR SYSVOL runtime audit failed on {{ inventory_hostname }}. Check
+          recent DFS Replication events and replicated-folder state.
+
+    - name: Validate requested computer policy refresh
+      when:
+        - sysvol_audit_result.stdout is defined
+        - sysvol_audit_run_gpupdate | bool
+      ansible.builtin.assert:
+        that:
+          - ((sysvol_audit_result.stdout | from_json).GpupdateExitCode | int) == 0
+        fail_msg: "gpupdate failed on {{ inventory_hostname }}."

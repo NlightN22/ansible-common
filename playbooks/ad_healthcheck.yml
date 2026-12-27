@@ -1,0 +1,9 @@
+---
+- name: Run AD replication healthcheck
+  ansible.builtin.import_playbook: ad_audit.yml
+
+- name: Run AD per-controller runtime healthcheck
+  ansible.builtin.import_playbook: ad_replication_healthcheck.yml
+
+- name: Run SYSVOL and Group Policy healthcheck
+  ansible.builtin.import_playbook: ad_sysvol_audit.yml

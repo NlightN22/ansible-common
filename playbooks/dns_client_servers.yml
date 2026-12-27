@@ -1,0 +1,69 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ target_group | mandatory }}"
+
+- name: Configure branch DC DNS client settings
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    dns_client_servers:
+      - "{{ management_ip }}"
+      - "{{ network_ad_dns_server }}"
+
+  tasks:
+    - name: Validate branch DC DNS client inventory data
+      ansible.builtin.assert:
+        that:
+          - management_ip is defined
+          - network_ad_dns_server is defined
+          - dns_client_servers | length == 2
+        fail_msg: "management_ip and network_ad_dns_server must be defined for {{ inventory_hostname }}."
+
+    - name: Configure DNS servers on the management interface
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $managementIp = '{{ management_ip }}'
+        $desiredServers = @({{ dns_client_servers | map('to_json') | join(', ') }})
+
+        $address = Get-NetIPAddress -AddressFamily IPv4 -IPAddress $managementIp -ErrorAction Stop
+        $interfaceIndex = $address.InterfaceIndex
+        $current = Get-DnsClientServerAddress -InterfaceIndex $interfaceIndex -AddressFamily IPv4
+        $currentServers = @($current.ServerAddresses | ForEach-Object { [string]$_ })
+
+        $missing = @($desiredServers | Where-Object { $_ -notin $currentServers })
+        $extra = @($currentServers | Where-Object { $_ -notin $desiredServers })
+        $sameOrder = ($currentServers.Count -eq $desiredServers.Count)
+
+        if ($sameOrder) {
+          for ($i = 0; $i -lt $desiredServers.Count; $i++) {
+            if ($currentServers[$i] -ne $desiredServers[$i]) {
+              $sameOrder = $false
+              break
+            }
+          }
+        }
+
+        $changed = $false
+        if ($missing.Count -gt 0 -or $extra.Count -gt 0 -or -not $sameOrder) {
+          Set-DnsClientServerAddress -InterfaceIndex $interfaceIndex -ServerAddresses $desiredServers
+          $changed = $true
+        }
+
+        $updated = Get-DnsClientServerAddress -InterfaceIndex $interfaceIndex -AddressFamily IPv4
+        [PSCustomObject]@{
+          Changed = $changed
+          InterfaceAlias = $updated.InterfaceAlias
+          InterfaceIndex = $updated.InterfaceIndex
+          ServerAddresses = @($updated.ServerAddresses | ForEach-Object { [string]$_ })
+        } | ConvertTo-Json -Compress
+      register: dns_client_apply
+      changed_when: (dns_client_apply.stdout | from_json).Changed | bool
+
+    - name: Show DNS client settings
+      ansible.builtin.debug:
+        var: dns_client_apply.stdout
+      changed_when: false

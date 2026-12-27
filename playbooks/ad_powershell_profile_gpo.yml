@@ -1,0 +1,188 @@
+---
+- name: Load selected AD model for PowerShell profile GPO
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Load AD topology model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add selected AD hub for PowerShell profile GPO
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups: ad_powershell_profile_gpo_management
+        ad_powershell_profile_gpo_name: "{{ ad_replication_topology.audit.gpo_name }}"
+        ad_powershell_profile_gpo_domain: "{{ ad_replication_topology.domain_dns_name }}"
+      changed_when: false
+
+- name: Resolve management access for PowerShell profile GPO
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_powershell_profile_gpo_management
+
+- name: Publish PowerShell profile GPO
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_powershell_profile_gpo_management' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  tasks:
+    - name: Create and publish PowerShell profile GPO
+      ansible.windows.win_powershell:
+        script: |
+          $ErrorActionPreference = 'Stop'
+          Import-Module ActiveDirectory
+          Import-Module GroupPolicy
+
+          $domain = '{{ ad_powershell_profile_gpo_domain }}'
+          $gpoName = '{{ ad_powershell_profile_gpo_name }}'
+          $server = $env:COMPUTERNAME
+          $gpo = Get-GPO -Name $gpoName -Domain $domain -Server $server -ErrorAction SilentlyContinue
+          $changed = $false
+          $userPolicyChanged = $false
+          $machinePolicyChanged = $false
+          if (-not $gpo) {
+            $gpo = New-GPO -Name $gpoName -Comment 'Display computer and user identity in interactive PowerShell prompts.' -Domain $domain -Server $server
+            $changed = $true
+            $userPolicyChanged = $true
+            $machinePolicyChanged = $true
+          }
+
+          $domainDn = (($domain -split '\.') | ForEach-Object { 'DC=' + $_ }) -join ','
+          $gpoGuid = $gpo.Id.ToString().ToUpper()
+          $gpoDn = "CN={$gpoGuid},CN=Policies,CN=System,$domainDn"
+          $policyPath = "C:\Windows\SYSVOL\domain\Policies\{$gpoGuid}"
+          $scriptsPath = Join-Path $policyPath 'User\Preferences\Files'
+          $profileSource = "\\$domain\SYSVOL\$domain\scripts\Microsoft.PowerShell_profile.ps1"
+          $profilePath = "C:\Windows\SYSVOL\domain\scripts\Microsoft.PowerShell_profile.ps1"
+          New-Item -Path $scriptsPath -ItemType Directory -Force | Out-Null
+          New-Item -Path (Split-Path $profilePath) -ItemType Directory -Force | Out-Null
+
+          $profile = @'
+          function prompt {
+              $User = [System.Security.Principal.WindowsIdentity]::GetCurrent().Name
+              "PS [$env:COMPUTERNAME | $User] $($executionContext.SessionState.Path.CurrentLocation)> "
+          }
+          '@
+          $profile = $profile.TrimStart("`r", "`n").Replace("`n", "`r`n")
+          if (-not (Test-Path $profilePath) -or [System.IO.File]::ReadAllText($profilePath) -ne $profile) {
+            [System.IO.File]::WriteAllText($profilePath, $profile, [System.Text.Encoding]::ASCII)
+            $changed = $true
+            $userPolicyChanged = $true
+          }
+
+          $filesXml = @'
+          <?xml version="1.0" encoding="utf-8"?>
+          <Files clsid="{215B2E53-57CE-475c-80FE-9EEC14635851}"><File clsid="{50BE44C8-567A-4ed1-B1D0-9234FE1F38AF}" name="Microsoft.PowerShell_profile.ps1" status="Microsoft.PowerShell_profile.ps1" image="2" changed="__CHANGED__" uid="{3E1C96EF-59F9-4FA4-8B7F-7BCDB95613B3}"><Properties action="U" fromPath="__PROFILE_SOURCE__" targetPath="%UserProfile%\Documents\WindowsPowerShell\Microsoft.PowerShell_profile.ps1" readOnly="0" archive="1" hidden="0" suppress="0"/></File></Files>
+          '@
+          $changedToken = Get-Date -Format 'yyyy-MM-dd HH:mm:ss'
+          if (Test-Path (Join-Path $scriptsPath 'Files.xml')) {
+            $existingFilesXml = [System.IO.File]::ReadAllText((Join-Path $scriptsPath 'Files.xml'))
+            $existingChanged = [regex]::Match($existingFilesXml, 'changed="([^"]+)"').Groups[1].Value
+            if ($existingChanged) { $changedToken = $existingChanged }
+          }
+          $filesXml = $filesXml.Replace('__CHANGED__', $changedToken).Replace('__PROFILE_SOURCE__', $profileSource)
+          $filesPath = Join-Path $scriptsPath 'Files.xml'
+          if (-not (Test-Path $filesPath) -or [System.IO.File]::ReadAllText($filesPath) -ne $filesXml) {
+            [System.IO.File]::WriteAllText($filesPath, $filesXml, (New-Object System.Text.UTF8Encoding($false)))
+            $changed = $true
+            $userPolicyChanged = $true
+          }
+
+          $userExtensions = '[{00000000-0000-0000-0000-000000000000}{3BAE7E51-E3F4-41D0-853D-9BB9FD47605F}][{7150F9BF-48AD-4DA4-A49C-29EF4A8369BA}{3BAE7E51-E3F4-41D0-853D-9BB9FD47605F}]'
+          $machineExtensions = '[{35378EAC-683F-11D2-A89A-00C04FBBCFA2}{D02B1F72-3407-48AE-BA88-E8213C6761F1}]'
+          $gpoObject = Get-ADObject -Identity $gpoDn -Server $server -Properties gPCMachineExtensionNames,gPCUserExtensionNames,versionNumber,gPLink
+          if ([string]$gpoObject.gPCUserExtensionNames -ne $userExtensions) {
+            Set-ADObject -Identity $gpoDn -Server $server -Replace @{ gPCUserExtensionNames = $userExtensions }
+            $changed = $true
+            $userPolicyChanged = $true
+          }
+          if ([string]$gpoObject.gPCMachineExtensionNames -ne $machineExtensions) {
+            Set-ADObject -Identity $gpoDn -Server $server -Replace @{ gPCMachineExtensionNames = $machineExtensions }
+            $changed = $true
+            $machinePolicyChanged = $true
+          }
+
+          $powershellPolicyKey = 'HKLM\Software\Policies\Microsoft\Windows\PowerShell'
+          $powershellPolicyValues = @(
+            @{ Name='EnableScripts'; Type='DWord'; Value=1 }
+            @{ Name='ExecutionPolicy'; Type='String'; Value='Bypass' }
+          )
+          foreach ($policyValue in $powershellPolicyValues) {
+            $currentValue = Get-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName $policyValue.Name -ErrorAction SilentlyContinue
+            if (-not $currentValue -or [string]$currentValue.Value -ne [string]$policyValue.Value) {
+              Set-GPRegistryValue -Name $gpoName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName $policyValue.Name -Type $policyValue.Type -Value $policyValue.Value
+              $changed = $true
+              $machinePolicyChanged = $true
+            }
+          }
+
+          $gptPath = Join-Path $policyPath 'GPT.INI'
+          $currentVersion = 0
+          if (Test-Path $gptPath) {
+            $line = Get-Content $gptPath | Where-Object { $_ -match '^Version=(\d+)$' } | Select-Object -First 1
+            if ($line) { $currentVersion = [int]$matches[1] }
+          }
+          $userVersion = [int][Math]::Floor($currentVersion / 65536)
+          $machineVersion = $currentVersion % 65536
+          $newUserVersion = $userVersion + ([int]$userPolicyChanged)
+          $newMachineVersion = $machineVersion + ([int]$machinePolicyChanged)
+          $newVersion = ($newUserVersion * 65536) + $newMachineVersion
+          $gptContent = "[General]`r`nVersion=$newVersion`r`ndisplayName=$gpoName`r`n"
+          if (-not (Test-Path $gptPath) -or [System.IO.File]::ReadAllText($gptPath) -ne $gptContent) {
+            [System.IO.File]::WriteAllText($gptPath, $gptContent, [System.Text.Encoding]::ASCII)
+            $changed = $true
+          }
+
+          $permission = Get-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -All | Where-Object { $_.Trustee.Name -eq 'Authenticated Users' }
+          if (-not $permission -or $permission.Permission.ToString() -ne 'GpoApply') {
+            Set-GPPermission -Guid $gpo.Id -Domain $domain -Server $server -TargetName 'Authenticated Users' -TargetType Group -PermissionLevel GpoApply -Replace
+            $changed = $true
+          }
+          $wmiFilter = Get-GPO -Guid $gpo.Id -Domain $domain -Server $server | Select-Object -ExpandProperty WmiFilter
+          if ($wmiFilter) {
+            Set-GPO -Guid $gpo.Id -Domain $domain -Server $server -WmiFilter $null
+            $changed = $true
+          }
+          $domainObject = Get-ADObject -Identity $domainDn -Server $server -Properties gPLink
+          if ([string]$domainObject.gPLink -notmatch [regex]::Escape($gpoGuid)) {
+            New-GPLink -Guid $gpo.Id -Target $domainDn -LinkEnabled Yes -Enforced Yes -Domain $domain -Server $server | Out-Null
+            $changed = $true
+          } else {
+            Set-GPLink -Guid $gpo.Id -Target $domainDn -LinkEnabled Yes -Enforced Yes -Domain $domain -Server $server | Out-Null
+          }
+
+          $executionPolicyGpos = @(
+            foreach ($candidate in @(Get-GPO -All -Domain $domain -Server $server)) {
+              if ($candidate.Id -eq $gpo.Id) {
+                continue
+              }
+              $removed = $false
+              foreach ($valueName in @('EnableScripts', 'ExecutionPolicy')) {
+                $existing = Get-GPRegistryValue -Name $candidate.DisplayName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName $valueName -ErrorAction SilentlyContinue
+                if ($existing) {
+                  Remove-GPRegistryValue -Name $candidate.DisplayName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName $valueName | Out-Null
+                  $removed = $true
+                  $changed = $true
+                }
+              }
+              $values = @(Get-GPRegistryValue -Name $candidate.DisplayName -Domain $domain -Server $server -Key $powershellPolicyKey -ValueName 'ExecutionPolicy' -ErrorAction SilentlyContinue)
+              if ($removed -or $values.Count -gt 0) {
+                [pscustomobject]@{
+                  Name = $candidate.DisplayName
+                  Id = [string]$candidate.Id
+                  ExecutionPolicy = if ($values.Count -gt 0) { [string]$values[0].Value } else { '' }
+                  Removed = $removed
+                }
+              }
+            }
+          )
+
+          $Ansible.Changed = $changed
+          [pscustomobject]@{ GpoName = $gpoName; GpoId = [string]$gpo.Id; Domain = $domain; LinkTarget = $domain; LinkEnforced = $true; WmiFilter = $null; ProfileSource = $profileSource; ExecutionPolicy = 'Bypass'; ExecutionPolicyGpos = $executionPolicyGpos } | ConvertTo-Json -Depth 5
+      register: ad_powershell_profile_gpo_result
+
+    - name: Show PowerShell profile GPO result
+      ansible.builtin.debug:
+        var: ad_powershell_profile_gpo_result.output
+      changed_when: false

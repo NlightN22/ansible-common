@@ -1,0 +1,103 @@
+---
+- name: Build AD network identity apply scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+    ad_network_identity_apply_target_group: "{{ target_group | default('') }}"
+  tasks:
+    - name: Load selected AD model for network identity apply
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Load selected DNS model for network identity apply
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/dns/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Build controller list from the selected AD model
+      ansible.builtin.set_fact:
+        ad_network_identity_model_hosts: >-
+          {{
+            [ad_replication_topology.hub.dc_host]
+            + (ad_replication_topology.branches | map(attribute='dc_host') | list)
+            + (
+                ad_replication_topology.branches
+                | subelements('additional_dc_hosts', skip_missing=True)
+                | map(attribute='1')
+                | list
+              )
+          }}
+
+    - name: Select requested controllers from the model
+      ansible.builtin.set_fact:
+        ad_network_identity_apply_hosts: >-
+          {{
+            ad_network_identity_model_hosts
+            if ad_network_identity_apply_target_group | length == 0
+            else (
+              ad_network_identity_model_hosts
+              | intersect(query('ansible.builtin.inventory_hostnames', ad_network_identity_apply_target_group))
+            )
+          }}
+
+    - name: Validate model-driven network identity apply scope
+      ansible.builtin.assert:
+        that:
+          - ad_replication_topology.network_identity is defined
+          - dns_topology.dc_hosts is defined
+          - ad_network_identity_apply_hosts | length > 0
+          - ad_network_identity_apply_hosts | difference(ad_replication_topology.network_identity.dc_hosts.keys() | list) | length == 0
+          - ad_network_identity_apply_hosts | select('in', groups.get('windows', [])) | list | length == ad_network_identity_apply_hosts | length
+        fail_msg: >-
+          The selected AD model does not provide a valid Windows controller apply
+          scope for {{ ad_model_id }}.
+
+    - name: Add model-selected controllers to the apply scope
+      ansible.builtin.add_host:
+        name: "{{ item }}"
+        groups:
+          - ad_network_identity_apply_scope
+          - windows
+        windows_dns_publish_addresses: "{{ ad_replication_topology.network_identity.dc_hosts[item].dns_publish_addresses }}"
+        ad_network_identity_policy: "{{ ad_replication_topology.network_identity.dc_hosts[item] }}"
+        ad_network_identity_disable_ipv6: "{{ ad_replication_topology.network_identity.disable_ipv6 }}"
+        ad_dns_client_servers: "{{ dns_topology.dc_hosts[item].client_dns_servers }}"
+      loop: "{{ ad_network_identity_apply_hosts }}"
+      changed_when: false
+
+- name: Resolve management access for AD network identity apply
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_network_identity_apply_scope
+
+- name: Apply model-defined AD network identity
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows:&ad_network_identity_apply_scope' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  tasks:
+    - name: Apply IPv6 binding policy from the selected AD model
+      ansible.builtin.import_tasks: tasks/windows/ipv6_binding_from_model.yml
+
+    - name: Apply DNS client servers from the selected AD model
+      ansible.builtin.import_tasks: tasks/windows/dns_client_servers_from_model.yml
+
+    - name: Apply model-defined DNS client registration policy
+      ansible.builtin.import_tasks: tasks/windows/dns_registration_from_model.yml
+
+    - name: Refresh domain controller DNS registration after policy changes
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $output = & nltest.exe /dsregdns 2>&1
+        if ($LASTEXITCODE -ne 0) {
+          throw "nltest /dsregdns failed with exit code ${LASTEXITCODE}: $output"
+        }
+        [pscustomobject]@{ Refreshed = $true; Output = @($output | ForEach-Object { [string]$_ }) } |
+          ConvertTo-Json -Compress -Depth 3
+      register: windows_ad_dns_registration_refresh
+      changed_when: true
+      when: (windows_dns_registration_apply.stdout | from_json).Changed | bool
+
+    - name: Apply DNS publish addresses from the selected AD model
+      ansible.builtin.import_tasks: tasks/windows/dns_publish_addresses.yml

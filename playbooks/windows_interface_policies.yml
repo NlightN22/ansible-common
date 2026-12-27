@@ -1,0 +1,386 @@
+---
+- name: Resolve management access into runtime inventory
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "{{ target_group | mandatory }}"
+
+- name: Configure Windows IP interface policies
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_windows' }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+
+  tasks:
+    - name: Validate interface policy inventory data
+      when:
+        - windows_ip_interface_policies is defined
+        - windows_ip_interface_policies | length > 0
+      ansible.builtin.assert:
+        that:
+          - windows_ip_interface_policies | map(attribute='interface_alias') | select('defined') | list | length == windows_ip_interface_policies | length
+          - windows_ip_interface_policies | map(attribute='weak_host_receive') | select('defined') | list | length == windows_ip_interface_policies | length
+          - windows_ip_interface_policies | map(attribute='weak_host_send') | select('defined') | list | length == windows_ip_interface_policies | length
+        fail_msg: "windows_ip_interface_policies must be defined for {{ inventory_hostname }}."
+
+    - name: Apply Windows IP interface policies
+      when:
+        - windows_ip_interface_policies is defined
+        - windows_ip_interface_policies | length > 0
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $policies = ConvertFrom-Json @'
+        {{ windows_ip_interface_policies | to_json }}
+        '@
+
+        $changed = $false
+        $results = @()
+
+        foreach ($policy in @($policies)) {
+          $alias = [string]$policy.interface_alias
+          $desiredWeakHostReceive = if ([System.Convert]::ToBoolean($policy.weak_host_receive)) { 'Enabled' } else { 'Disabled' }
+          $desiredWeakHostSend = if ([System.Convert]::ToBoolean($policy.weak_host_send)) { 'Enabled' } else { 'Disabled' }
+
+          $active = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop
+          $persistent = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue
+          $persistentReceive = if ($persistent -and $null -ne $persistent.WeakHostReceive) { $persistent.WeakHostReceive.ToString() } else { '' }
+          $persistentSend = if ($persistent -and $null -ne $persistent.WeakHostSend) { $persistent.WeakHostSend.ToString() } else { '' }
+          $needsUpdate = (
+            $active.WeakHostReceive.ToString() -ne $desiredWeakHostReceive -or
+            $active.WeakHostSend.ToString() -ne $desiredWeakHostSend -or
+            $persistentReceive -ne $desiredWeakHostReceive -or
+            $persistentSend -ne $desiredWeakHostSend
+          )
+
+          if ($needsUpdate) {
+            foreach ($store in @('ActiveStore', 'PersistentStore')) {
+              Set-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -PolicyStore $store -WeakHostReceive $desiredWeakHostReceive -WeakHostSend $desiredWeakHostSend
+            }
+            $changed = $true
+          }
+
+          $updated = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -PolicyStore ActiveStore -ErrorAction Stop
+          $updatedPersistent = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -PolicyStore PersistentStore -ErrorAction SilentlyContinue
+          $results += [pscustomobject]@{
+            InterfaceAlias = $updated.InterfaceAlias
+            WeakHostReceive = $updated.WeakHostReceive.ToString()
+            WeakHostSend = $updated.WeakHostSend.ToString()
+            PersistentWeakHostReceive = if ($updatedPersistent -and $null -ne $updatedPersistent.WeakHostReceive) { $updatedPersistent.WeakHostReceive.ToString() } else { $null }
+            PersistentWeakHostSend = if ($updatedPersistent -and $null -ne $updatedPersistent.WeakHostSend) { $updatedPersistent.WeakHostSend.ToString() } else { $null }
+            Changed = $needsUpdate
+          }
+        }
+
+        [pscustomobject]@{
+          Changed = $changed
+          Policies = $results
+        } | ConvertTo-Json -Compress -Depth 4
+      register: windows_ip_interface_policy_apply
+      changed_when: (windows_ip_interface_policy_apply.stdout | from_json).Changed | bool
+
+    - name: Show Windows IP interface policy result
+      when:
+        - windows_ip_interface_policies is defined
+        - windows_ip_interface_policies | length > 0
+      ansible.builtin.debug:
+        var: windows_ip_interface_policy_apply.stdout
+      changed_when: false
+
+    - name: Ensure Windows loopback adapters
+      ansible.builtin.import_tasks: tasks/windows/loopback_adapters.yml
+      when:
+        - windows_loopback_adapters is defined
+        - windows_loopback_adapters | length > 0
+
+    - name: Apply Windows interface identity settings
+      ansible.builtin.import_tasks: tasks/windows/interface_identity.yml
+      when:
+        - windows_ip_interface_metrics is defined
+        - windows_ip_interface_metrics | length > 0
+        - windows_disabled_adapter_bindings is defined
+        - windows_disabled_adapter_bindings | length > 0
+
+    - name: Validate Windows IPv4 address inventory data
+      when:
+        - windows_ipv4_addresses is defined
+        - windows_ipv4_addresses | length > 0
+      ansible.builtin.assert:
+        that:
+          - windows_ipv4_addresses | map(attribute='interface_alias') | select('defined') | list | length == windows_ipv4_addresses | length
+          - windows_ipv4_addresses | map(attribute='ip_address') | select('defined') | list | length == windows_ipv4_addresses | length
+          - windows_ipv4_addresses | map(attribute='prefix_length') | select('defined') | list | length == windows_ipv4_addresses | length
+        fail_msg: "windows_ipv4_addresses must be complete for {{ inventory_hostname }}."
+
+    - name: Apply Windows IPv4 addresses
+      when:
+        - windows_ipv4_addresses is defined
+        - windows_ipv4_addresses | length > 0
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $addresses = ConvertFrom-Json @'
+        {{ windows_ipv4_addresses | to_json }}
+        '@
+
+        $changed = $false
+        $results = @()
+
+        foreach ($address in @($addresses)) {
+          $alias = [string]$address.interface_alias
+          $ipAddress = [string]$address.ip_address
+          $prefixLength = [int]$address.prefix_length
+          $skipAsSource = if ([System.Convert]::ToBoolean($address.skip_as_source)) { $true } else { $false }
+          $interface = Get-NetIPInterface -InterfaceAlias $alias -AddressFamily IPv4 -ErrorAction Stop
+          $current = Get-NetIPAddress -InterfaceIndex $interface.InterfaceIndex -IPAddress $ipAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue
+          $needsUpdate = $false
+
+          if (-not $current) {
+            New-NetIPAddress -InterfaceIndex $interface.InterfaceIndex -IPAddress $ipAddress -PrefixLength $prefixLength -SkipAsSource $skipAsSource | Out-Null
+            $changed = $true
+            $needsUpdate = $true
+          } elseif ($current.PrefixLength -ne $prefixLength -or [bool]$current.SkipAsSource -ne $skipAsSource) {
+            Remove-NetIPAddress -InterfaceIndex $interface.InterfaceIndex -IPAddress $ipAddress -AddressFamily IPv4 -Confirm:$false
+            New-NetIPAddress -InterfaceIndex $interface.InterfaceIndex -IPAddress $ipAddress -PrefixLength $prefixLength -SkipAsSource $skipAsSource | Out-Null
+            $changed = $true
+            $needsUpdate = $true
+          }
+
+          $updated = Get-NetIPAddress -InterfaceIndex $interface.InterfaceIndex -IPAddress $ipAddress -AddressFamily IPv4 -ErrorAction Stop
+          $results += [pscustomobject]@{
+            InterfaceAlias = $alias
+            IPAddress = $updated.IPAddress
+            PrefixLength = $updated.PrefixLength
+            SkipAsSource = [bool]$updated.SkipAsSource
+            Changed = $needsUpdate
+          }
+        }
+
+        [pscustomobject]@{
+          Changed = $changed
+          Addresses = $results
+        } | ConvertTo-Json -Compress -Depth 4
+      register: windows_ipv4_address_apply
+      changed_when: (windows_ipv4_address_apply.stdout | from_json).Changed | bool
+
+    - name: Show Windows IPv4 address result
+      when:
+        - windows_ipv4_addresses is defined
+        - windows_ipv4_addresses | length > 0
+      ansible.builtin.debug:
+        var: windows_ipv4_address_apply.stdout
+      changed_when: false
+
+    - name: Validate Windows DNS client policy inventory data
+      when:
+        - windows_dns_client_policies is defined
+        - windows_dns_client_policies | length > 0
+      ansible.builtin.assert:
+        that:
+          - windows_dns_client_policies | map(attribute='interface_alias') | select('defined') | list | length == windows_dns_client_policies | length
+          - windows_dns_client_policies | map(attribute='register_this_connections_address') | select('defined') | list | length == windows_dns_client_policies | length
+          - windows_dns_client_policies | map(attribute='use_suffix_when_registering') | select('defined') | list | length == windows_dns_client_policies | length
+        fail_msg: "windows_dns_client_policies must be complete for {{ inventory_hostname }}."
+
+    - name: Apply Windows DNS client policies
+      when:
+        - windows_dns_client_policies is defined
+        - windows_dns_client_policies | length > 0
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $policies = ConvertFrom-Json @'
+        {{ windows_dns_client_policies | to_json }}
+        '@
+
+        $changed = $false
+        $results = @()
+
+        foreach ($policy in @($policies)) {
+          $alias = [string]$policy.interface_alias
+          $desiredRegister = [System.Convert]::ToBoolean($policy.register_this_connections_address)
+          $desiredSuffix = [System.Convert]::ToBoolean($policy.use_suffix_when_registering)
+          $current = Get-DnsClient -InterfaceAlias $alias -ErrorAction Stop
+          $needsUpdate = $current.RegisterThisConnectionsAddress -ne $desiredRegister -or $current.UseSuffixWhenRegistering -ne $desiredSuffix
+
+          if ($needsUpdate) {
+            Set-DnsClient -InterfaceAlias $alias -RegisterThisConnectionsAddress $desiredRegister -UseSuffixWhenRegistering $desiredSuffix
+            $changed = $true
+          }
+
+          $updated = Get-DnsClient -InterfaceAlias $alias -ErrorAction Stop
+          $results += [pscustomobject]@{
+            InterfaceAlias = $updated.InterfaceAlias
+            RegisterThisConnectionsAddress = $updated.RegisterThisConnectionsAddress
+            UseSuffixWhenRegistering = $updated.UseSuffixWhenRegistering
+            Changed = $needsUpdate
+          }
+        }
+
+        [pscustomobject]@{
+          Changed = $changed
+          Policies = $results
+        } | ConvertTo-Json -Compress -Depth 4
+      register: windows_dns_client_policy_apply
+      changed_when: (windows_dns_client_policy_apply.stdout | from_json).Changed | bool
+
+    - name: Show Windows DNS client policy result
+      when:
+        - windows_dns_client_policies is defined
+        - windows_dns_client_policies | length > 0
+      ansible.builtin.debug:
+        var: windows_dns_client_policy_apply.stdout
+      changed_when: false
+
+    - name: Configure Windows DNS server publish addresses
+      ansible.builtin.import_tasks: tasks/windows/dns_publish_addresses.yml
+      when:
+        - windows_dns_publish_addresses is defined
+        - windows_dns_publish_addresses | length > 0
+
+    - name: Validate Windows DNS host record inventory data
+      when:
+        - windows_dns_host_records is defined
+        - windows_dns_host_records | length > 0
+      ansible.builtin.assert:
+        that:
+          - windows_dns_host_records | map(attribute='zone_name') | select('defined') | list | length == windows_dns_host_records | length
+          - windows_dns_host_records | map(attribute='name') | select('defined') | list | length == windows_dns_host_records | length
+          - windows_dns_host_records | map(attribute='desired_addresses') | select('defined') | list | length == windows_dns_host_records | length
+        fail_msg: "windows_dns_host_records must be complete for {{ inventory_hostname }}."
+
+    - name: Apply Windows DNS host records
+      when:
+        - windows_dns_host_records is defined
+        - windows_dns_host_records | length > 0
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        $records = ConvertFrom-Json @'
+        {{ windows_dns_host_records | to_json }}
+        '@
+
+        $changed = $false
+        $results = @()
+
+        foreach ($recordSet in @($records)) {
+          $zoneName = [string]$recordSet.zone_name
+          $recordName = [string]$recordSet.name
+          $desiredAddresses = @()
+          foreach ($address in @($recordSet.desired_addresses)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$address)) {
+              $desiredAddresses += [string]$address
+            }
+          }
+          $absentAddresses = @()
+          foreach ($address in @($recordSet.absent_addresses)) {
+            if (-not [string]::IsNullOrWhiteSpace([string]$address)) {
+              $absentAddresses += [string]$address
+            }
+          }
+          $purgeUnlisted = $false
+          if ($null -ne $recordSet.purge_unlisted) {
+            $purgeUnlisted = [System.Convert]::ToBoolean($recordSet.purge_unlisted)
+          }
+          $managedAddresses = @($desiredAddresses + $absentAddresses | Select-Object -Unique)
+
+          $current = if ($recordName -eq '@') {
+            @(Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+              Where-Object HostName -eq '@')
+          } else {
+            @(Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue)
+          }
+          foreach ($record in $current) {
+            $address = $record.RecordData.IPv4Address.IPAddressToString
+            if (($purgeUnlisted -and -not ($desiredAddresses -contains $address)) -or ($managedAddresses -contains $address -and -not ($desiredAddresses -contains $address))) {
+              Remove-DnsServerResourceRecord -ZoneName $zoneName -InputObject $record -Force
+              $changed = $true
+            }
+          }
+
+          $currentRecords = if ($recordName -eq '@') {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+                Where-Object HostName -eq '@'
+          } else {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue
+          }
+          $currentAddresses = @(
+            $currentRecords |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString }
+          )
+          foreach ($address in @($desiredAddresses)) {
+            if (-not ($currentAddresses -contains $address)) {
+              Add-DnsServerResourceRecordA -ZoneName $zoneName -Name $recordName -IPv4Address $address -TimeToLive 01:00:00
+              $changed = $true
+            }
+          }
+
+          Clear-DnsServerCache -Force
+          Clear-DnsClientCache
+          $updatedRecords = if ($recordName -eq '@') {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -RRType A -ErrorAction SilentlyContinue |
+                Where-Object HostName -eq '@'
+          } else {
+              Get-DnsServerResourceRecord -ZoneName $zoneName -Name $recordName -RRType A -ErrorAction SilentlyContinue
+          }
+          $updated = @(
+            $updatedRecords |
+              ForEach-Object { $_.RecordData.IPv4Address.IPAddressToString } |
+              Sort-Object
+          )
+          $results += [pscustomobject]@{
+            ZoneName = $zoneName
+            Name = $recordName
+            DesiredAddresses = $desiredAddresses
+            AbsentAddresses = $absentAddresses
+            PurgeUnlisted = $purgeUnlisted
+            CurrentAddresses = $updated
+          }
+        }
+
+        [pscustomobject]@{
+          Changed = $changed
+          Records = $results
+        } | ConvertTo-Json -Compress -Depth 5
+      register: windows_dns_host_record_apply
+      changed_when: (windows_dns_host_record_apply.stdout | from_json).Changed | bool
+
+    - name: Show Windows DNS host record result
+      when:
+        - windows_dns_host_records is defined
+        - windows_dns_host_records | length > 0
+      ansible.builtin.debug:
+        var: windows_dns_host_record_apply.stdout
+      changed_when: false
+
+    - name: Configure Windows startup network identity enforcement
+      ansible.builtin.import_tasks: tasks/windows/interface_policies_startup_enforcement.yml
+      when: windows_startup_network_identity_enforcement.enabled | default(false) | bool
+
+    - name: Validate Windows firewall rule inventory data
+      when:
+        - windows_firewall_rules is defined
+        - windows_firewall_rules | length > 0
+      ansible.builtin.assert:
+        that:
+          - windows_firewall_rules | map(attribute='name') | select('defined') | list | length == windows_firewall_rules | length
+          - windows_firewall_rules | map(attribute='direction') | select('defined') | list | length == windows_firewall_rules | length
+          - windows_firewall_rules | map(attribute='action') | select('defined') | list | length == windows_firewall_rules | length
+          - windows_firewall_rules | map(attribute='protocol') | select('defined') | list | length == windows_firewall_rules | length
+          - windows_firewall_rules | map(attribute='local_port') | select('defined') | list | length == windows_firewall_rules | length
+          - windows_firewall_rules | map(attribute='remote_ip') | select('defined') | list | length == windows_firewall_rules | length
+          - windows_firewall_rules | map(attribute='profiles') | select('defined') | list | length == windows_firewall_rules | length
+        fail_msg: "windows_firewall_rules must be complete for {{ inventory_hostname }}."
+
+    - name: Apply Windows firewall rules
+      when:
+        - windows_firewall_rules is defined
+        - windows_firewall_rules | length > 0
+      community.windows.win_firewall_rule:
+        name: "{{ item.name }}"
+        description: "{{ item.description | default(omit) }}"
+        direction: "{{ item.direction }}"
+        action: "{{ item.action }}"
+        protocol: "{{ item.protocol }}"
+        localip: "{{ item.local_ip | default('any') }}"
+        localport: "{{ item.local_port }}"
+        remoteip: "{{ item.remote_ip | join(',') if (item.remote_ip is sequence and item.remote_ip is not string) else item.remote_ip }}"
+        profiles: "{{ item.profiles }}"
+        enabled: "{{ item.enabled | default(true) }}"
+        state: "{{ item.state | default('present') }}"
+      loop: "{{ windows_firewall_rules }}"

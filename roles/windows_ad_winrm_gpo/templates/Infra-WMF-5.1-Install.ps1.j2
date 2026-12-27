@@ -1,0 +1,99 @@
+$ErrorActionPreference = 'Stop'
+
+$stateDirectory = 'C:\ProgramData\Infra\WMF5.1'
+$statePath = Join-Path $stateDirectory 'state.txt'
+$extractDirectory = Join-Path $stateDirectory 'package'
+$targetComputerNames = @(
+{% for computer in windows_ad_wmf_target_computer_names %}
+    '{{ computer }}'
+{% endfor %}
+)
+
+if ($targetComputerNames.Count -gt 0 -and $targetComputerNames -notcontains $env:COMPUTERNAME) {
+    exit 0
+}
+
+function Set-State([string]$value) {
+    New-Item -Path $stateDirectory -ItemType Directory -Force | Out-Null
+    Set-Content -Path $statePath -Value $value -Encoding ASCII
+}
+
+function Get-Sha256([string]$path) {
+    $stream = [System.IO.File]::OpenRead($path)
+    try {
+        $sha = New-Object System.Security.Cryptography.SHA256Managed
+        try { return ([BitConverter]::ToString($sha.ComputeHash($stream))).Replace('-', '').ToLowerInvariant() }
+        finally { $sha.Clear() }
+    }
+    finally { $stream.Dispose() }
+}
+
+New-Item -Path $stateDirectory -ItemType Directory -Force | Out-Null
+$os = Get-WmiObject Win32_OperatingSystem
+$dotNet = Get-ItemProperty 'HKLM:\SOFTWARE\Microsoft\NET Framework Setup\NDP\v4\Full' -ErrorAction SilentlyContinue
+$psMajor = [int]$PSVersionTable.PSVersion.Major
+$psMinor = [int]$PSVersionTable.PSVersion.Minor
+$isSupportedOs = (($os.Caption -match 'Windows 7') -or ($os.Caption -match 'Windows Server 2008 R2')) -and ([int]$os.ServicePackMajorVersion -ge 1)
+$is64Bit = ($os.OSArchitecture -eq '64-bit')
+$hasDotNet = ($null -ne $dotNet) -and ([int]$dotNet.Install -eq 1) -and ([int]$dotNet.Release -ge 379893)
+$packageName = if ($is64Bit) { '{{ windows_ad_wmf_x64_package_name }}' } else { '{{ windows_ad_wmf_x86_package_name }}' }
+$localPackage = Join-Path $stateDirectory $packageName
+$sourcePackage = '\\{{ windows_ad_winrm_gpo_domain }}\SYSVOL\{{ windows_ad_winrm_gpo_domain }}\Infra\WMF5.1\' + $packageName
+$expectedHash = if ($is64Bit) { '{{ windows_ad_wmf_x64_package_sha256 }}' } else { '{{ windows_ad_wmf_x86_package_sha256 }}' }
+
+if (-not $isSupportedOs) { Set-State 'Skipped: unsupported OS or service pack'; exit 0 }
+if (($psMajor -gt 5) -or (($psMajor -eq 5) -and ($psMinor -ge 1))) { Set-State 'Completed: PowerShell 5.1 or newer'; exit 0 }
+if (-not $hasDotNet) { Set-State 'Blocked: .NET Framework 4.5.2 prerequisite is missing'; exit 0 }
+if (Test-Path $statePath) {
+    $previousState = (Get-Content $statePath -ErrorAction SilentlyContinue | Select-Object -First 1)
+    if ($previousState -like 'Install started*' -or $previousState -like 'Reboot required*') {
+        Set-State 'Reboot required: WMF installation started; waiting for controlled reboot'
+        exit 0
+    }
+}
+
+if (-not (Test-Path $localPackage) -or (Get-Sha256 $localPackage) -ne $expectedHash) {
+    if (-not (Test-Path $sourcePackage)) { Set-State 'Blocked: WMF package is not available locally or in SYSVOL'; exit 0 }
+    Copy-Item -Path $sourcePackage -Destination $localPackage -Force
+}
+if ((Get-Sha256 $localPackage) -ne $expectedHash) {
+    Set-State 'Blocked: WMF package SHA-256 mismatch'
+    throw 'WMF package SHA-256 mismatch.'
+}
+
+try {
+    if (Test-Path $extractDirectory) { Remove-Item $extractDirectory -Recurse -Force }
+    New-Item -Path $extractDirectory -ItemType Directory -Force | Out-Null
+    $shell = New-Object -ComObject Shell.Application
+    $zipFolder = $shell.NameSpace($localPackage)
+    $destinationFolder = $shell.NameSpace($extractDirectory)
+    if (($null -eq $zipFolder) -or ($null -eq $destinationFolder)) { throw 'Windows Shell could not open the WMF ZIP package.' }
+    $destinationFolder.CopyHere($zipFolder.Items(), 20)
+    $waited = 0
+    while (-not (Test-Path (Join-Path $extractDirectory 'Install-WMF5.1.ps1')) -and ($waited -lt 120)) {
+        Start-Sleep -Seconds 1
+        $waited++
+    }
+    $msu = Get-ChildItem -Path $extractDirectory -Filter '*.msu' | Select-Object -First 1
+    if ($null -eq $msu) { throw 'WMF update package is missing from the ZIP.' }
+
+    Set-State 'Install started: WMF 5.1; reboot may be required'
+    $wusa = Join-Path $env:SystemRoot 'System32\wusa.exe'
+    $installProcess = Start-Process -FilePath $wusa -ArgumentList ('"' + $msu.FullName + '" /quiet /norestart') -Wait -PassThru
+    $installExitCode = $installProcess.ExitCode
+    Set-Content -Path (Join-Path $stateDirectory 'install.log') -Value ('wusa exit code: ' + $installExitCode) -Encoding ASCII
+    if (($installExitCode -ne 0) -and ($installExitCode -ne 3010)) {
+        Set-State ('Install failed: exit code ' + $installExitCode)
+        exit $installExitCode
+    }
+    Set-State 'Reboot required: WMF installer completed; waiting for controlled reboot'
+}
+catch {
+    $message = $_.Exception.Message
+    Set-Content -Path (Join-Path $stateDirectory 'install.log') -Value $message -Encoding ASCII
+    Set-State ('Blocked: ' + $message)
+    exit 1
+}
+{% if windows_ad_wmf_allow_restart | bool %}
+& (Join-Path $env:SystemRoot 'System32\shutdown.exe') /r /t 60 /d p:4:1 /c 'WMF 5.1 installation requires the controlled pilot reboot.' | Out-Null
+{% endif %}

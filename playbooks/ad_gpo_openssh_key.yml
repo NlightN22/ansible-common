@@ -1,0 +1,34 @@
+---
+- name: Load selected AD model for OpenSSH key GPO workflow
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Load AD topology model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add selected AD GPO management host
+      ansible.builtin.add_host:
+        name: "{{ ad_gpo_management_host | default(ad_replication_topology.hub.dc_host) }}"
+        groups: ad_openssh_key_gpo_management
+        windows_ad_openssh_key_gpo_domain: "{{ ad_replication_topology.domain_dns_name }}"
+        windows_ad_openssh_key_gpo_server: "{{ ad_gpo_management_server | default('localhost') }}"
+        windows_ad_openssh_key_gpo_name: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_key_gpo_name }}"
+        windows_ad_openssh_key_gpo_comment: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_key_gpo_comment }}"
+        windows_ad_openssh_key_gpo_link_targets: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_key_gpo_link_targets }}"
+        windows_ad_openssh_key_gpo_target_computer_names: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_key_gpo_target_computer_names }}"
+        windows_ad_openssh_key_gpo_prune_computer_permissions: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_key_gpo_prune_computer_permissions }}"
+        windows_ad_openssh_key_gpo_apply_to_authenticated_users: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_key_gpo_apply_to_authenticated_users }}"
+        windows_ad_openssh_key_gpo_public_key: "{{ lookup('ansible.builtin.file', hostvars[ad_replication_topology.hub.dc_host].windows_ad_openssh_public_key_path) | trim }}"
+      changed_when: false
+
+- name: Publish OpenSSH key GPO
+  hosts: ad_openssh_key_gpo_management
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  tasks:
+    - name: Configure OpenSSH key GPO
+      ansible.builtin.include_role:
+        name: ansible_common.core.windows_ad_openssh_key_gpo

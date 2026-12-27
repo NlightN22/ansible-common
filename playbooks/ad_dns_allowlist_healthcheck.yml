@@ -1,0 +1,218 @@
+---
+- name: Build AD DNS allowlist scope from the selected model
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+  tasks:
+    - name: Load selected AD model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Validate DNS allowlist contract
+      ansible.builtin.assert:
+        that:
+          - ad_replication_topology.dns_allowlist.enabled | bool
+          - ad_replication_topology.dns_allowlist.allowed_zones | length > 0
+          - ad_replication_topology.dns_allowlist.required_zones | length > 0
+          - ad_replication_topology.dns_allowlist.dc_addresses | length > 0
+        fail_msg: "The selected AD model has no complete DNS allowlist contract."
+
+    - name: Add hub DC to DNS allowlist scope
+      ansible.builtin.add_host:
+        name: "{{ ad_replication_topology.hub.dc_host }}"
+        groups: ad_dns_allowlist_scope
+      changed_when: false
+
+    - name: Add branch DCs to DNS allowlist scope
+      ansible.builtin.add_host:
+        name: "{{ item.1 }}"
+        groups: ad_dns_allowlist_scope
+      loop: "{{ ad_replication_topology.branches | subelements('additional_dc_hosts', skip_missing=True) }}"
+      changed_when: false
+
+    - name: Add primary branch DCs to DNS allowlist scope
+      ansible.builtin.add_host:
+        name: "{{ item.dc_host }}"
+        groups: ad_dns_allowlist_scope
+      loop: "{{ ad_replication_topology.branches }}"
+      changed_when: false
+
+- name: Resolve management access for AD DNS allowlist healthcheck
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: ad_dns_allowlist_scope
+
+- name: Audit AD DNS allowlist on every selected DNS/DC
+  hosts: "{{ management_resolver_runtime_group | default('resolved_management') }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    ad_inventory_env_dir: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}"
+  pre_tasks:
+    - name: Load selected AD model
+      ansible.builtin.include_vars:
+        file: "{{ ad_inventory_env_dir }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Validate selected controller DNS allowlist data
+      ansible.builtin.assert:
+        that:
+          - ad_replication_topology.dns_allowlist is defined
+          - inventory_hostname in ad_replication_topology.dns_allowlist.dc_addresses
+        fail_msg: "DNS allowlist has no address contract for {{ inventory_hostname }}."
+
+  tasks:
+    - name: Collect structured AD DNS allowlist state
+      ansible.windows.win_shell: |
+        $ErrorActionPreference = 'Stop'
+        Import-Module DnsServer -ErrorAction Stop
+
+        $domain = '{{ ad_replication_topology.domain_dns_name }}'
+        $allowlist = ConvertFrom-Json @'
+        {{ ad_replication_topology.dns_allowlist | to_json }}
+        '@
+        $expectedDcAddresses = @(
+          @($allowlist.dc_addresses.PSObject.Properties | ForEach-Object { $_.Value }) |
+            ForEach-Object { $_ } | ForEach-Object { [string]$_ } |
+            Where-Object { -not [string]::IsNullOrWhiteSpace($_) } | Sort-Object -Unique
+        )
+        $allowedZones = @($allowlist.allowed_zones | ForEach-Object { [string]$_ })
+        $optionalZones = @($allowlist.optional_zones | ForEach-Object { [string]$_ })
+        $requiredZones = @($allowlist.required_zones | ForEach-Object { [string]$_ })
+        $forbiddenAddresses = @($allowlist.forbidden_addresses | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+        $issues = [System.Collections.Generic.List[object]]::new()
+        $unknown = [System.Collections.Generic.List[object]]::new()
+
+        function Add-Issue {
+          param([string]$Type,[string]$Zone,[string]$Name,[string]$Value,[string]$Expected)
+          $issues.Add([PSCustomObject]@{ Type=$Type; Zone=$Zone; Name=$Name; Value=$Value; Expected=$Expected })
+        }
+
+        $zones = @(Get-DnsServerZone -ComputerName localhost | Sort-Object ZoneName |
+          Select-Object ZoneName,ZoneType,IsDsIntegrated,ReplicationScope,DynamicUpdate,IsReverseLookupZone)
+        $zoneNames = @($zones | ForEach-Object { [string]$_.ZoneName })
+        foreach ($zoneName in $requiredZones) {
+          if ($zoneNames -notcontains $zoneName) {
+            Add-Issue 'missing_required_zone' $zoneName '' '' 'zone exists'
+          }
+        }
+        foreach ($reverse in @($allowlist.reverse_zones.PSObject.Properties)) {
+          $reverseZone = [string]$reverse.Value
+          if ($zoneNames -notcontains $reverseZone) {
+            Add-Issue 'reverse_zone_mismatch' $reverseZone '' '' "reverse zone for $($reverse.Name)"
+          }
+        }
+        foreach ($zone in $zones) {
+          $name = [string]$zone.ZoneName
+          if ($name -notin ($allowedZones + $optionalZones)) {
+            Add-Issue 'unexpected_zone' $name '' '' 'declared or optional zone'
+          }
+          if ($name -in $requiredZones -and
+              ($zone.IsDsIntegrated -ne $true -or [string]$zone.DynamicUpdate -ne [string]$allowlist.dynamic_update)) {
+            Add-Issue 'zone_policy_mismatch' $name '' "$($zone.IsDsIntegrated)/$($zone.DynamicUpdate)" "True/$($allowlist.dynamic_update)"
+          }
+        }
+
+        function Get-Addresses {
+          param([string]$Zone,[string]$Name,[string]$Type)
+          @(
+            Get-DnsServerResourceRecord -ZoneName $Zone -Name $Name -RRType $Type -ErrorAction SilentlyContinue |
+              Where-Object { [string]$_.HostName -ieq $Name } |
+              ForEach-Object {
+                if ($Type -eq 'A') { $_.RecordData.IPv4Address.IPAddressToString }
+                else { $_.RecordData.IPv6Address.IPAddressToString }
+              } | ForEach-Object { [string]$_ } | Sort-Object -Unique
+          )
+        }
+
+        function Test-AddressSetMismatch {
+          param([object[]]$Expected,[object[]]$Actual)
+          $expectedSet = @($Expected | ForEach-Object { [string]$_ } | Where-Object { $_ } | Sort-Object -Unique)
+          $actualSet = @($Actual | ForEach-Object { [string]$_ } | Where-Object { $_ } | Sort-Object -Unique)
+          return (@(Compare-Object -ReferenceObject ([string[]]$expectedSet) -DifferenceObject ([string[]]$actualSet)).Count -gt 0)
+        }
+
+        $apexAddresses = @((Get-Addresses $domain '@' 'A') + (Get-Addresses $domain '@' 'AAAA') | Sort-Object -Unique)
+        $expectedApex = @($allowlist.domain_apex_addresses | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+        if (Test-AddressSetMismatch $expectedApex $apexAddresses) {
+          Add-Issue 'unexpected_domain_apex_address' $domain '@' ($apexAddresses -join ',') ($expectedApex -join ',')
+        }
+
+        foreach ($dc in @($allowlist.dc_addresses.PSObject.Properties)) {
+          $dcName = [string]$dc.Name
+          $shortName = ($dcName -split '\.')[0]
+          $actual = @((Get-Addresses $domain $shortName 'A') + (Get-Addresses $domain $shortName 'AAAA') | Sort-Object -Unique)
+          $expected = @($dc.Value | ForEach-Object { [string]$_ } | Sort-Object -Unique)
+          if (Test-AddressSetMismatch $expected $actual) {
+            Add-Issue 'unexpected_dc_address' $domain $shortName ($actual -join ',') ($expected -join ',')
+          }
+        }
+
+        $scanZones = @($domain, "_msdcs.$domain") | Where-Object { $zoneNames -contains $_ }
+        foreach ($scanZone in $scanZones) {
+          foreach ($type in @('A','AAAA')) {
+            $records = @(Get-DnsServerResourceRecord -ZoneName $scanZone -RRType $type -ErrorAction SilentlyContinue)
+            foreach ($record in $records) {
+              $address = if ($type -eq 'A') { [string]$record.RecordData.IPv4Address.IPAddressToString } else { [string]$record.RecordData.IPv6Address.IPAddressToString }
+              if ($forbiddenAddresses -contains $address) {
+                Add-Issue 'forbidden_address' $scanZone ([string]$record.HostName) $address 'not present in AD locator zones'
+              }
+            }
+          }
+        }
+
+        $srvRecords = @()
+        foreach ($scanZone in $scanZones) {
+          $srvRecords += @(Get-DnsServerResourceRecord -ZoneName $scanZone -RRType SRV -ErrorAction SilentlyContinue)
+        }
+        foreach ($srv in $srvRecords) {
+          $target = ([string]$srv.RecordData.DomainName).TrimEnd('.')
+          $targetHost = ($target -split '\.')[0]
+          $declared = @($allowlist.dc_addresses.PSObject.Properties | Where-Object { ($_.Name -split '\.')[0] -ieq $targetHost })
+          if ($declared.Count -eq 0) {
+            $unknown.Add([PSCustomObject]@{ Type='unexpected_srv_target'; Zone='AD locator'; Name=[string]$srv.HostName; Value=$target; Expected='declared domain controller' })
+          } else {
+            $expectedTarget = @($declared[0].Value | ForEach-Object { [string]$_ })
+            $resolved = @(
+              (Get-Addresses $domain $targetHost 'A') +
+              (Get-Addresses $domain $targetHost 'AAAA') |
+                Sort-Object -Unique
+            )
+            foreach ($address in $resolved) {
+              if ($forbiddenAddresses -contains [string]$address -or $expectedTarget -notcontains [string]$address) {
+                Add-Issue 'unexpected_locator_address' 'AD locator' ([string]$srv.HostName) ([string]$address) ($expectedTarget -join ',')
+              }
+            }
+          }
+        }
+
+        $status = if ($issues.Count -gt 0) { 'drift' } else { 'healthy' }
+        [PSCustomObject]@{
+          CheckedAt = (Get-Date).ToUniversalTime().ToString('o')
+          Model = '{{ ad_model_id }}'
+          DnsServer = $env:COMPUTERNAME
+          Status = $status
+          Zones = $zones
+          OptionalZonesPresent = @($zoneNames | Where-Object { $_ -in $optionalZones })
+          Issues = @($issues)
+          Unknown = @($unknown)
+          Counts = [PSCustomObject]@{ Zones=$zones.Count; Issues=$issues.Count; Unknown=$unknown.Count }
+        } | ConvertTo-Json -Depth 8
+      register: ad_dns_allowlist_audit
+      changed_when: false
+
+    - name: Show structured AD DNS allowlist result
+      ansible.builtin.debug:
+        var: ad_dns_allowlist_audit.stdout
+
+    - name: Validate AD DNS allowlist result
+      ansible.builtin.assert:
+        that:
+          - ad_dns_allowlist_audit.stdout | length > 0
+          - ((ad_dns_allowlist_audit.stdout | from_json).Status == 'healthy')
+        fail_msg: >-
+          AD DNS allowlist drift detected on {{ inventory_hostname }}. Review
+          the structured result above; no DNS state was changed.
+      ignore_errors: "{{ ad_dns_allowlist_continue_on_failure | default(false) | bool }}"

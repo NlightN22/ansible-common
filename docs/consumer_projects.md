@@ -112,3 +112,21 @@ ansible-playbook ansible_common.core.three_x_ui_apply -e three_x_ui_star_id=HUB 
 `playbooks/three_x_ui_xray_state_apply.yml` runs only the `xray_state`
 operation from a standalone model file through the panel API (check by
 default, `-e three_x_ui_xray_state_operation=apply` to change).
+
+## Windows Domain Controller Wrappers
+
+The `ad_*`, `dns_*`, and `windows_interface_policies` playbooks take the
+environment paths from the wrapper:
+
+```yaml
+---
+- import_playbook: ansible_common.core.ad_audit
+  vars:
+    infrastructure_vault_file: "{{ lookup('ansible.builtin.config', 'CONFIG_FILE') | dirname }}/vault/prod.yml"
+    infrastructure_default_inventory_env_dir: "{{ lookup('ansible.builtin.config', 'CONFIG_FILE') | dirname }}/inventory/prod"
+```
+
+- `infrastructure_default_inventory_env_dir` holds `models/ad` and `models/dns`;
+  an `inventory_env_dir` from the inventory takes precedence.
+- `ad_bootstrap` also needs `ad_bootstrap_default_target_group`, and
+  `ad_rdp_access_gpo` needs `ad_rdp_access_gpo_default_target_group`.

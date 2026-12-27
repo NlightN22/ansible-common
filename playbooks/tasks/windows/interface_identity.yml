@@ -1,0 +1,46 @@
+---
+- name: Validate Windows interface identity inventory data
+  ansible.builtin.assert:
+    that:
+      - windows_ip_interface_metrics | map(attribute='interface_alias') | select('defined') | list | length == windows_ip_interface_metrics | length
+      - windows_ip_interface_metrics | map(attribute='metric') | select('defined') | list | length == windows_ip_interface_metrics | length
+      - windows_disabled_adapter_bindings | map(attribute='interface_alias') | select('defined') | list | length == windows_disabled_adapter_bindings | length
+      - windows_disabled_adapter_bindings | map(attribute='component_id') | select('defined') | list | length == windows_disabled_adapter_bindings | length
+    fail_msg: "Windows interface identity inventory data is incomplete for {{ inventory_hostname }}."
+
+- name: Apply Windows interface metrics
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $metrics = ConvertFrom-Json @'
+    {{ windows_ip_interface_metrics | to_json }}
+    '@
+    $changed = $false
+    foreach ($item in @($metrics)) {
+      $current = Get-NetIPInterface -InterfaceAlias ([string]$item.interface_alias) -AddressFamily IPv4 -ErrorAction Stop
+      $desired = [int]$item.metric
+      if ([int]$current.InterfaceMetric -ne $desired) {
+        Set-NetIPInterface -InterfaceAlias $current.InterfaceAlias -AddressFamily IPv4 -InterfaceMetric $desired
+        $changed = $true
+      }
+    }
+    [pscustomobject]@{ Changed = $changed } | ConvertTo-Json -Compress
+  register: windows_interface_metric_apply
+  changed_when: (windows_interface_metric_apply.stdout | from_json).Changed | bool
+
+- name: Apply Windows disabled adapter bindings
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    $bindings = ConvertFrom-Json @'
+    {{ windows_disabled_adapter_bindings | to_json }}
+    '@
+    $changed = $false
+    foreach ($item in @($bindings)) {
+      $binding = Get-NetAdapterBinding -Name ([string]$item.interface_alias) -ComponentID ([string]$item.component_id) -ErrorAction Stop
+      if ($binding.Enabled) {
+        Disable-NetAdapterBinding -Name $binding.Name -ComponentID $binding.ComponentID -Confirm:$false
+        $changed = $true
+      }
+    }
+    [pscustomobject]@{ Changed = $changed } | ConvertTo-Json -Compress
+  register: windows_disabled_binding_apply
+  changed_when: (windows_disabled_binding_apply.stdout | from_json).Changed | bool

@@ -1,0 +1,209 @@
+---
+- name: Load selected AD model for WinRM GPO workflow
+  hosts: localhost
+  connection: local
+  gather_facts: false
+  tasks:
+    - name: Load AD topology model
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir | default(infrastructure_default_inventory_env_dir) }}/models/ad/{{ ad_model_id | mandatory }}.yml"
+
+    - name: Add selected AD GPO management host
+      ansible.builtin.add_host:
+        name: "{{ ad_gpo_management_host | default(ad_replication_topology.hub.dc_host) }}"
+        groups: ad_winrm_gpo_management
+        # GPO settings are kept on the canonical hub host vars, but an
+        # operator may publish directly to the DC serving a test client.
+        windows_ad_winrm_gpo_enabled: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_enabled | default(true) }}"
+        windows_ad_winrm_gpo_name: "{{ ad_winrm_gpo_name | default(hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_name) }}"
+        windows_ad_winrm_gpo_comment: "{{ ad_winrm_gpo_comment | default(hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_comment) }}"
+        windows_ad_winrm_gpo_link_targets: "{{ ad_winrm_gpo_link_targets | default(hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_link_targets) }}"
+        windows_ad_winrm_gpo_target_computer_names: "{{ ad_winrm_gpo_target_computer_names | default(hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_target_computer_names) }}"
+        windows_ad_winrm_gpo_prune_computer_permissions: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_prune_computer_permissions | default(false) | bool }}"
+        windows_ad_winrm_gpo_apply_to_authenticated_users: "{{ ad_winrm_gpo_apply_to_authenticated_users | default(false) | bool }}"
+        windows_ad_winrm_gpo_http_remote_addresses: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_http_remote_addresses }}"
+        windows_ad_winrm_gpo_https_enabled: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_https_enabled }}"
+        windows_ad_winrm_gpo_https_remote_addresses: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_https_remote_addresses }}"
+        windows_ad_winrm_gpo_https_certificate_thumbprint: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_https_certificate_thumbprint | default('') }}"
+        windows_ad_winrm_gpo_recovery_broad_http_enabled: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_recovery_broad_http_enabled }}"
+        windows_ad_winrm_gpo_allow_basic_auth: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_allow_basic_auth }}"
+        windows_ad_winrm_gpo_allow_unencrypted_traffic: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_allow_unencrypted_traffic }}"
+        windows_ad_winrm_gpo_remove_firewall_rule_ids: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_gpo_remove_firewall_rule_ids }}"
+        windows_ad_winrm_branch_gpo_enabled: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_branch_gpo_enabled | default(false) }}"
+        windows_ad_winrm_branch_gpo_name: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_branch_gpo_name }}"
+        windows_ad_winrm_branch_gpo_comment: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_branch_gpo_comment }}"
+        windows_ad_winrm_branch_gpo_target_computer_names: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_branch_gpo_target_computer_names }}"
+        windows_ad_winrm_branch_gpo_link_targets: "{{ hostvars[ad_replication_topology.hub.dc_host].windows_ad_winrm_branch_gpo_link_targets }}"
+        windows_ad_winrm_include_branch_gpo: "{{ ad_winrm_include_branch_gpo | default(true) | bool }}"
+        windows_ad_winrm_skip_endpoint_convergence: "{{ ad_winrm_skip_endpoint_convergence | default(false) | bool }}"
+        windows_ad_winrm_gpo_server: "{{ ad_gpo_management_server | default('localhost') }}"
+      changed_when: false
+
+- name: Configure selected WinRM GPO
+  hosts: ad_winrm_gpo_management
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  tasks:
+    - name: Configure WinRM GPO when apply is requested
+      ansible.builtin.include_role:
+        name: ansible_common.core.windows_ad_winrm_gpo
+      when:
+        - winrm_gpo_operation | default('apply') == 'apply'
+        - windows_ad_winrm_gpo_enabled | default(true) | bool
+
+    - name: Configure branch WinRM HTTP Basic GPO when apply is requested
+      ansible.builtin.include_role:
+        name: ansible_common.core.windows_ad_winrm_gpo
+      vars:
+        windows_ad_winrm_gpo_name: "{{ windows_ad_winrm_branch_gpo_name }}"
+        windows_ad_winrm_repair_task_name: Infra-WinRM-Branch-GPO-Repair
+        windows_ad_winrm_gpo_comment: "{{ windows_ad_winrm_branch_gpo_comment }}"
+        windows_ad_winrm_gpo_target_computer_names: "{{ windows_ad_winrm_branch_gpo_target_computer_names }}"
+        windows_ad_winrm_gpo_link_targets: "{{ windows_ad_winrm_branch_gpo_link_targets }}"
+        windows_ad_winrm_gpo_allow_basic_auth: true
+        windows_ad_winrm_gpo_allow_unencrypted_traffic: true
+        windows_ad_winrm_gpo_recovery_broad_http_enabled: false
+      when:
+        - winrm_gpo_operation | default('apply') == 'apply'
+        - windows_ad_winrm_branch_gpo_enabled | default(false) | bool
+        - windows_ad_winrm_include_branch_gpo | default(true) | bool
+
+
+- name: Apply computer policy without reboot
+  hosts: "{{ target_group | mandatory }}"
+  serial: 1
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    winrm_gpo_http_sources: >-
+      {{ hostvars[groups['ad_winrm_gpo_management'][0]].windows_ad_winrm_gpo_http_remote_addresses }}
+    winrm_gpo_runtime_allow_basic_auth: >-
+      {{ hostvars[groups['ad_winrm_gpo_management'][0]].windows_ad_winrm_gpo_allow_basic_auth | default(false) | bool }}
+    winrm_gpo_runtime_allow_unencrypted_traffic: >-
+      {{ hostvars[groups['ad_winrm_gpo_management'][0]].windows_ad_winrm_gpo_allow_unencrypted_traffic | default(false) | bool }}
+    winrm_skip_endpoint_convergence: >-
+      {{ hostvars[groups['ad_winrm_gpo_management'][0]].windows_ad_winrm_skip_endpoint_convergence | default(false) | bool }}
+  tasks:
+    - name: Ensure restricted WinRM HTTP firewall rule before policy refresh
+      community.windows.win_firewall_rule:
+        name: Infra Ansible WinRM GPO Pilot HTTP 5985
+        description: Pilot convergence rule for the domain WinRM GPO.
+        direction: in
+        action: allow
+        protocol: TCP
+        localport: '5985'
+        remoteip: "{{ winrm_gpo_http_sources | join(',') }}"
+        profiles:
+          - Domain
+          - Private
+          - Public
+        enabled: true
+        state: present
+      register: winrm_firewall_before_refresh
+      failed_when: false
+      when: winrm_gpo_operation | default('apply') == 'apply'
+
+    - name: Refresh computer policy with a bounded wait
+      ansible.windows.win_command: gpupdate.exe /target:computer /force /wait:30
+      register: winrm_gpo_gpupdate
+      changed_when: false
+      failed_when: false
+      when: winrm_gpo_operation | default('apply') == 'apply'
+
+    - name: Ensure WinRM service is running and automatic
+      ansible.windows.win_service:
+        name: WinRM
+        start_mode: auto
+        state: started
+      register: winrm_service_result
+      failed_when: false
+      when: winrm_gpo_operation | default('apply') == 'apply'
+
+    - name: Ensure WinRM runtime matches selected GPO mode
+      ansible.windows.win_powershell:
+        script: |
+          $desiredBasic = [bool]::Parse('{{ winrm_gpo_runtime_allow_basic_auth | string | lower }}')
+          $desiredUnencrypted = [bool]::Parse('{{ winrm_gpo_runtime_allow_unencrypted_traffic | string | lower }}')
+          $changed = $false
+          $basic = (Get-Item -Path 'WSMan:\localhost\Service\Auth\Basic').Value -eq 'true'
+          if ($basic -ne $desiredBasic) {
+            Set-Item -Path 'WSMan:\localhost\Service\Auth\Basic' -Value $desiredBasic
+            $changed = $true
+          }
+          $unencrypted = (Get-Item -Path 'WSMan:\localhost\Service\AllowUnencrypted').Value -eq 'true'
+          if ($unencrypted -ne $desiredUnencrypted) {
+            Set-Item -Path 'WSMan:\localhost\Service\AllowUnencrypted' -Value $desiredUnencrypted
+            $changed = $true
+          }
+          $Ansible.Changed = $changed
+          [pscustomobject]@{
+            Basic = $desiredBasic
+            AllowUnencrypted = $desiredUnencrypted
+          } | ConvertTo-Json -Compress
+      register: winrm_runtime_result
+      failed_when: false
+      when: winrm_gpo_operation | default('apply') == 'apply'
+
+    - name: Ensure Windows PowerShell remoting endpoints are fully enabled
+      ansible.windows.win_powershell:
+        script: |
+          $endpoints = @(Get-PSSessionConfiguration -ErrorAction Stop |
+            Where-Object { $_.Name -eq 'Microsoft.PowerShell' -or $_.Name -eq 'Microsoft.PowerShell32' })
+          if ($endpoints.Count -eq 0) {
+            throw 'The Windows PowerShell remoting session configurations are not registered.'
+          }
+
+          # Permission can look valid while the endpoint remains local-only.
+          # Explicitly converge both endpoint access modes to Remote.
+          foreach ($name in @('Microsoft.PowerShell', 'Microsoft.PowerShell32')) {
+            Set-PSSessionConfiguration -Name $name -AccessMode Remote -Force | Out-Null
+          }
+          $Ansible.Changed = $true
+
+          $endpoint = Get-PSSessionConfiguration -Name 'Microsoft.PowerShell' -ErrorAction Stop
+          [pscustomobject]@{
+            Name = $endpoint.Name
+            Enabled = $true
+            Permission = [string]$endpoint.Permission
+          } | ConvertTo-Json -Compress
+      register: winrm_powershell_endpoint_result
+      failed_when: false
+      when:
+        - winrm_gpo_operation | default('apply') == 'apply'
+        - not winrm_skip_endpoint_convergence | default(false) | bool
+
+    - name: Ensure restricted WinRM HTTP firewall rule after policy refresh
+      community.windows.win_firewall_rule:
+        name: Infra Ansible WinRM GPO Pilot HTTP 5985
+        description: Pilot convergence rule for the domain WinRM GPO.
+        direction: in
+        action: allow
+        protocol: TCP
+        localport: '5985'
+        remoteip: "{{ winrm_gpo_http_sources | join(',') }}"
+        profiles:
+          - Domain
+          - Private
+          - Public
+        enabled: true
+        state: present
+      register: winrm_firewall_after_refresh
+      failed_when: false
+      when: winrm_gpo_operation | default('apply') == 'apply'
+
+- name: Healthcheck selected WinRM pilot scope
+  hosts: "{{ target_group | mandatory }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    windows_ad_winrm_gpo_healthcheck_expected_gpo_name: >-
+      {{ hostvars[groups['ad_winrm_gpo_management'][0]].windows_ad_winrm_gpo_name }}
+  tasks:
+    - name: Read WinRM GPO result
+      ansible.builtin.include_role:
+        name: ansible_common.core.windows_ad_winrm_gpo
+        tasks_from: healthcheck
+      when: winrm_gpo_operation | default('apply') in ['apply', 'healthcheck']
