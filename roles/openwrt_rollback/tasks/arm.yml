@@ -13,8 +13,18 @@
     fi
     rm -f {{ openwrt_rollback_pid_path }}
     touch {{ openwrt_rollback_marker_path }}
-    nohup {{ openwrt_rollback_script }} >/dev/null 2>&1 &
+    # Ansible runs raw commands over a tty: without an inherited ignored HUP the
+    # child dies on session close before nohup can protect it.
+    trap '' HUP
+    nohup {{ openwrt_rollback_script }} >/dev/null 2>&1 </dev/null &
     guard_pid="$!"
     echo "$guard_pid" > {{ openwrt_rollback_pid_path }}
     printf '%s rollback armed pid=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || date)" "$guard_pid" >> {{ openwrt_rollback_log_path }}
   changed_when: true
+
+# Checked from a new session: this is where a guard lost on disconnect shows up.
+- name: Require a running OpenWrt rollback guard
+  ansible.builtin.raw: |
+    sleep 2
+    kill -0 "$(cat {{ openwrt_rollback_pid_path }})"
+  changed_when: false

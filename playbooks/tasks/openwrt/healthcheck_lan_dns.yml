@@ -38,7 +38,8 @@
 - name: Read LAN DNS settings from the router
   ansible.builtin.raw: >-
     echo "options=$(uci -q get dhcp.lan.dhcp_option)";
-    echo "servers=$(uci -q get dhcp.@dnsmasq[0].server)"
+    echo "servers=$(uci -q get dhcp.@dnsmasq[0].server)";
+    echo "running=$(sed -n 's/^dhcp-option=lan,6,//p' /var/etc/dnsmasq.conf.* 2>/dev/null)"
   register: openwrt_lan_dns_live
   changed_when: false
 
@@ -53,6 +54,9 @@
          | join(',') }}
     expected_dns: >-
       {{ (openwrt_lan_dns_expected | first | default([])) | join(',') }}
+    # Committed UCI is not proof: dnsmasq may not have been restarted.
+    running_dns: >-
+      {{ openwrt_lan_dns_live.stdout | regex_search('running=([^\r\n]*)', '\1') | first }}
     forward_drift: |-
       {% set drift = [] %}
       {% for forward in openwrt_lan_dns_expected_forwards %}
@@ -66,9 +70,9 @@
       {{ drift }}
   ansible.builtin.set_fact:
     openwrt_lan_dns_drift: >-
-      {{ '' if (expected_dns == '' or live_dns == expected_dns) and forward_drift | length == 0
+      {{ '' if (expected_dns == '' or (live_dns == expected_dns and running_dns == expected_dns)) and forward_drift | length == 0
          else 'LAN DNS drift on ' ~ inventory_hostname ~ ": DHCP DNS expected '" ~ expected_dns
-              ~ "', live '" ~ live_dns ~ "'; domain forwards " ~ (forward_drift | string) }}
+              ~ "', configured '" ~ live_dns ~ "', served '" ~ running_dns ~ "'; domain forwards " ~ (forward_drift | string) }}
 
 - name: Report the LAN DNS audit result
   ansible.builtin.debug:

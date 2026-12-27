@@ -85,6 +85,7 @@
             {% endfor %}
 
             uci commit dhcp
+            trap '' HUP
             nohup /etc/init.d/dnsmasq restart >/tmp/ansible-dnsmasq-restart.log 2>&1 </dev/null &
           register: lan_dns_apply
           changed_when: true
