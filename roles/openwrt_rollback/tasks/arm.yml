@@ -13,12 +13,11 @@
     fi
     rm -f {{ openwrt_rollback_pid_path }}
     touch {{ openwrt_rollback_marker_path }}
-    # Ansible runs raw commands over a tty: without an inherited ignored HUP the
-    # child dies on session close before nohup can protect it.
-    trap '' HUP
-    nohup {{ openwrt_rollback_script }} >/dev/null 2>&1 </dev/null &
-    guard_pid="$!"
-    echo "$guard_pid" > {{ openwrt_rollback_pid_path }}
+    # Ansible runs raw commands over a tty, and a plain background job dies with
+    # the session on some releases even with HUP ignored. Detach the guard.
+    start-stop-daemon -S -b -m -p {{ openwrt_rollback_pid_path }} -x {{ openwrt_rollback_script }}
+    sleep 1
+    guard_pid="$(cat {{ openwrt_rollback_pid_path }})"
     printf '%s rollback armed pid=%s\n' "$(date '+%Y-%m-%dT%H:%M:%S%z' 2>/dev/null || date)" "$guard_pid" >> {{ openwrt_rollback_log_path }}
   changed_when: true
 
