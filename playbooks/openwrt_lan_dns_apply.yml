@@ -18,6 +18,8 @@
     lan_dns_servers: >-
       {{ dns_topology.dhcp_dns_servers[inventory_hostname] | default([]) }}
     lan_dhcp_gateway: "{{ openwrt_lan_dhcp_gateway | default('') }}"
+    lan_dns_forwards: >-
+      {{ (dns_topology.router_domain_forwards | default({})).get(inventory_hostname, []) }}
 
   tasks:
     - name: Validate LAN DNS variables
@@ -71,6 +73,17 @@
             [ -n "$desired_dns" ] && uci add_list "dhcp.lan.dhcp_option=$desired_dns"
             [ "$replace_gateway" = 1 ] && uci add_list "dhcp.lan.dhcp_option=$desired_gateway"
 
+            {% for forward in lan_dns_forwards %}
+            for server in $(uci -q get dhcp.@dnsmasq[0].server || true); do
+              case "$server" in
+                '/{{ forward.zone }}/'*) uci del_list "dhcp.@dnsmasq[0].server=$server" ;;
+              esac
+            done
+            {% for master in forward.servers %}
+            uci add_list 'dhcp.@dnsmasq[0].server=/{{ forward.zone }}/{{ master }}'
+            {% endfor %}
+            {% endfor %}
+
             uci commit dhcp
             nohup /etc/init.d/dnsmasq restart >/tmp/ansible-dnsmasq-restart.log 2>&1 </dev/null &
           register: lan_dns_apply
@@ -88,6 +101,10 @@
           register: lan_dns_verify
           changed_when: false
           when: lan_dns_servers | length > 0
+
+        - name: Verify persisted domain forwards
+          ansible.builtin.include_tasks: tasks/openwrt/healthcheck_lan_dns.yml
+          when: lan_dns_forwards | length > 0
 
         - name: Cancel rollback guard after successful LAN DNS verification
           ansible.builtin.include_role:

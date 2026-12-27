@@ -105,6 +105,11 @@
       ansible.builtin.debug:
         var: openwrt_basic_healthcheck.stdout_lines
 
+    - name: Audit LAN DNS advertisements and domain forwards against DNS models
+      ansible.builtin.include_tasks: tasks/openwrt/healthcheck_lan_dns.yml
+      vars:
+        openwrt_lan_dns_enforce: false
+
     - name: Check OpenWrt release
       ansible.builtin.raw: "cat /etc/openwrt_release"
       register: openwrt_release
@@ -147,6 +152,11 @@
 
     - name: Audit model-owned transport failover artifacts
       ansible.builtin.include_tasks: tasks/openwrt/healthcheck_failover_artifacts.yml
+
+    - name: Fail on recorded LAN DNS drift
+      ansible.builtin.assert:
+        that: openwrt_lan_dns_drift | length == 0
+        fail_msg: "{{ openwrt_lan_dns_drift }}"
 
 - name: Fail on OpenWrt WireGuard model drift
   hosts: localhost

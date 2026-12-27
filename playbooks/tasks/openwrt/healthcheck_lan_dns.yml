@@ -1,0 +1,83 @@
+---
+# Read-only. Compares the router's LAN DHCP DNS option and the domain forwards
+# that a DNS model declares for it. Forwards for undeclared zones (for example
+# tunnel-owned loopback forwards) are ignored.
+- name: Initialize the DNS model list
+  ansible.builtin.set_fact:
+    openwrt_lan_dns_models: []
+
+- name: Load DNS models for the LAN DNS audit
+  vars:
+    document: "{{ lookup('ansible.builtin.file', item) | from_yaml }}"
+  ansible.builtin.set_fact:
+    openwrt_lan_dns_models: "{{ openwrt_lan_dns_models + [document.dns_topology] }}"
+  loop: "{{ query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/dns/*.yml') }}"
+  when: document.dns_topology is defined
+
+- name: Require DNS models to be present
+  ansible.builtin.assert:
+    that: openwrt_lan_dns_models | length > 0
+    fail_msg: "No DNS model found under {{ inventory_env_dir }}/models/dns."
+
+- name: Select the declared LAN DNS state of this router
+  ansible.builtin.set_fact:
+    openwrt_lan_dns_expected: >-
+      {{ openwrt_lan_dns_models | selectattr('dhcp_dns_servers', 'defined')
+         | map(attribute='dhcp_dns_servers') | select('contains', inventory_hostname)
+         | map(attribute=inventory_hostname) | list }}
+    openwrt_lan_dns_expected_forwards: >-
+      {{ openwrt_lan_dns_models | selectattr('router_domain_forwards', 'defined')
+         | map(attribute='router_domain_forwards') | select('contains', inventory_hostname)
+         | map(attribute=inventory_hostname) | flatten }}
+
+- name: Require at most one DNS model to own this router
+  ansible.builtin.assert:
+    that: openwrt_lan_dns_expected | length <= 1
+    fail_msg: "Several DNS models declare dhcp_dns_servers for {{ inventory_hostname }}."
+
+- name: Read LAN DNS settings from the router
+  ansible.builtin.raw: >-
+    echo "options=$(uci -q get dhcp.lan.dhcp_option)";
+    echo "servers=$(uci -q get dhcp.@dnsmasq[0].server)"
+  register: openwrt_lan_dns_live
+  changed_when: false
+
+- name: Compare LAN DNS settings with the DNS model
+  vars:
+    live_options: >-
+      {{ (openwrt_lan_dns_live.stdout | regex_search('options=([^\r\n]*)', '\1') | first).split() }}
+    live_servers: >-
+      {{ (openwrt_lan_dns_live.stdout | regex_search('servers=([^\r\n]*)', '\1') | first).split() }}
+    live_dns: >-
+      {{ live_options | select('match', '6,') | map('regex_replace', '^6,', '')
+         | join(',') }}
+    expected_dns: >-
+      {{ (openwrt_lan_dns_expected | first | default([])) | join(',') }}
+    forward_drift: |-
+      {% set drift = [] %}
+      {% for forward in openwrt_lan_dns_expected_forwards %}
+      {%   set prefix = '/' ~ forward.zone ~ '/' %}
+      {%   set live = live_servers | select('match', prefix | regex_escape)
+                      | map('replace', prefix, '') | list | sort %}
+      {%   if live != (forward.servers | sort) %}
+      {%     set _ = drift.append({'zone': forward.zone, 'expected': forward.servers, 'live': live}) %}
+      {%   endif %}
+      {% endfor %}
+      {{ drift }}
+  ansible.builtin.set_fact:
+    openwrt_lan_dns_drift: >-
+      {{ '' if (expected_dns == '' or live_dns == expected_dns) and forward_drift | length == 0
+         else 'LAN DNS drift on ' ~ inventory_hostname ~ ": DHCP DNS expected '" ~ expected_dns
+              ~ "', live '" ~ live_dns ~ "'; domain forwards " ~ (forward_drift | string) }}
+
+- name: Report the LAN DNS audit result
+  ansible.builtin.debug:
+    msg: >-
+      {{ openwrt_lan_dns_drift or ('LAN DNS matches the model (DHCP DNS ' ~ (openwrt_lan_dns_expected | first | join(',')) ~ ')'
+          if openwrt_lan_dns_expected else 'LAN DNS not checked: no DNS model declares this router') }}
+
+- name: Require LAN DNS to match the model
+  ansible.builtin.assert:
+    that: openwrt_lan_dns_drift | length == 0
+    fail_msg: "{{ openwrt_lan_dns_drift }}"
+  when: openwrt_lan_dns_enforce | default(true) | bool
