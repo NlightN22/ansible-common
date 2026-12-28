@@ -36,6 +36,11 @@
         ) | regex_replace('^backup_dir=', '')
       }}
 
+- name: Configure the modeled XP2P OpenWrt feed
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_package_install
+    tasks_from: openwrt_feed.yml
+
 - name: Refresh OpenWrt package feeds
   ansible.builtin.raw: opkg update
   changed_when: false

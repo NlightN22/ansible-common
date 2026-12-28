@@ -1,0 +1,55 @@
+---
+# Configure the signed XP2P opkg feed declared in the model
+# (package.openwrt_feed: base_url, key_id, key_sha256). The feed branch comes
+# from the router's own release feeds in distfeeds.conf, so SNAPSHOT-labelled
+# builds that use release feeds get the matching XP2P branch. Override with
+# xp2p_openwrt_feed_release when needed. Skipped when the model has no feed.
+- name: Configure the modeled XP2P OpenWrt feed
+  when: resolved_xp2p_network.package.openwrt_feed is defined
+  vars:
+    xp2p_feed: "{{ resolved_xp2p_network.package.openwrt_feed }}"
+  block:
+    - name: Validate the modeled XP2P OpenWrt feed
+      ansible.builtin.assert:
+        that:
+          - xp2p_feed.base_url is match('^https://')
+          - xp2p_feed.key_id is match('^[0-9a-f]{16}$')
+          - xp2p_feed.key_sha256 is match('^[0-9a-f]{64}$')
+        fail_msg: "package.openwrt_feed needs an https base_url, a 16-hex key_id and the key_sha256."
+
+    - name: Install the XP2P feed key and feed line
+      ansible.builtin.raw: |
+        set -eu
+        base='{{ xp2p_feed.base_url | regex_replace('/+$', '') }}'
+        key_id='{{ xp2p_feed.key_id }}'
+        key_path="/etc/opkg/keys/$key_id"
+        release='{{ xp2p_openwrt_feed_release | default('') }}'
+        if [ -z "$release" ]; then
+          release=$(sed -n 's#.*/releases/\([^/]*\)/packages/.*#\1#p' /etc/opkg/distfeeds.conf | head -n 1)
+        fi
+        if [ -z "$release" ]; then . /etc/openwrt_release; release="$DISTRIB_RELEASE"; fi
+        arch=$(opkg print-architecture | awk '$2 != "all" && $2 != "noarch" { arch = $2 } END { print arch }')
+        line="src/gz xp2p $base/$release/$arch"
+        changed=false
+        tmp=$(mktemp)
+        trap 'rm -f "$tmp"' EXIT
+        if ! printf '%s  %s\n' '{{ xp2p_feed.key_sha256 }}' "$key_path" | sha256sum -c - >/dev/null 2>&1; then
+          wget -qO "$tmp" "$base/$key_id.pub"
+          printf '%s  %s\n' '{{ xp2p_feed.key_sha256 }}' "$tmp" | sha256sum -c - >/dev/null
+          mkdir -p /etc/opkg/keys
+          cp "$tmp" "$key_path"
+          chmod 0644 "$key_path"
+          changed=true
+        fi
+        conf=/etc/opkg/customfeeds.conf
+        touch "$conf"
+        if ! grep -qxF "$line" "$conf" || [ "$(grep -c '^src/gz xp2p ' "$conf")" != 1 ]; then
+          grep -v '^src/gz xp2p ' "$conf" > "$tmp" || true
+          printf '%s\n' "$line" >> "$tmp"
+          cat "$tmp" > "$conf"
+          changed=true
+        fi
+        echo "feed=$line"
+        echo "changed=$changed"
+      register: xp2p_openwrt_feed_result
+      changed_when: "'changed=true' in xp2p_openwrt_feed_result.stdout"

@@ -1,4 +1,7 @@
 ---
+- name: Configure the modeled XP2P OpenWrt feed
+  ansible.builtin.include_tasks: openwrt_feed.yml
+
 - name: Detect OpenWrt package architecture
   ansible.builtin.raw: opkg print-architecture | awk '$2 != "all" && $2 != "noarch" { arch = $2 } END { print arch }'
   register: xp2p_openwrt_arch_probe
