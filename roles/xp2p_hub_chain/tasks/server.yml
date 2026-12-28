@@ -41,6 +41,7 @@
     --config /etc/xp2p/xp2p-server.toml
     --set listen=127.0.0.1
     --set public_port={{ xp2p_hub_chain.transport.public_port }}
+    --set subscription_name={{ inventory_hostname.split('.')[0] | upper }}
   register: xp2p_chain_toml
   changed_when: "'changed=true' in xp2p_chain_toml.stdout"
 
