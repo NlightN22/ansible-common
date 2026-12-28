@@ -1,0 +1,14 @@
+---
+- name: Connect XP2P hubs to Keycloak
+  hosts: "{{ target_group }}"
+  gather_facts: false
+  become: true
+  vars_files:
+    - "{{ infrastructure_vault_file }}"
+    - "{{ xp2p_chain_model_file }}"
+  tasks:
+    - name: Configure the identity provider
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_hub_chain
+        tasks_from: identity
+      when: inventory_hostname in xp2p_hub_chain.identity.hosts

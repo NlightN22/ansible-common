@@ -1,0 +1,27 @@
+---
+# Sync users from Keycloak; only the listed accounts receive access.
+- name: Set the Keycloak identity provider
+  ansible.builtin.script: >-
+    reconcile_identity_toml.py
+    --config /etc/xp2p/xp2p-server.toml
+    --instance-id {{ xp2p_hub_chain.identity.instance_id | quote }}
+    --endpoint {{ xp2p_hub_chain.identity.endpoint | quote }}
+    --client-id {{ xp2p_hub_chain.identity.client_id | quote }}
+  environment:
+    XP2P_IDP_SECRET: "{{ xp2p_hub_chain.identity.client_secret }}"
+  register: xp2p_chain_identity
+  changed_when: "'changed=true' in xp2p_chain_identity.stdout"
+  no_log: true
+
+- name: Restart the server to connect the provider
+  ansible.builtin.command: xp2p server service restart
+  when: xp2p_chain_identity is changed
+  changed_when: true
+
+- name: Synchronize the directory
+  ansible.builtin.command: xp2p server identity sync
+  register: xp2p_chain_sync
+  retries: 6
+  delay: 5
+  until: xp2p_chain_sync.rc == 0
+  changed_when: false
