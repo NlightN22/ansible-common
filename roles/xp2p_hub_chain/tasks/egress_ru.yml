@@ -1,0 +1,78 @@
+---
+# Send Russian destinations of egress-hub users back through a reverse channel
+# that the Russian entry hub opens itself.
+- name: Select the Russian exit
+  ansible.builtin.set_fact:
+    xp2p_chain_ru: >-
+      {{ xp2p_hub_chain.entries | selectattr('host', 'eq', xp2p_hub_chain.egress.ru_via) | first }}
+    xp2p_chain_ru_tag: >-
+      {{ (xp2p_hub_chain.entries | selectattr('host', 'eq', xp2p_hub_chain.egress.ru_via) | first).user
+      }}{{ inventory_hostname | replace('.', '-') }}.rev
+  no_log: true
+
+- name: Read reverse portals
+  ansible.builtin.command: xp2p server reverse list
+  register: xp2p_chain_portals
+  changed_when: false
+
+- name: Open a reverse portal for the Russian exit
+  ansible.builtin.command:
+    argv: [xp2p, server, user, add, --id, "{{ xp2p_chain_ru.user }}", --host, "{{ inventory_hostname }}",
+           --password, "{{ xp2p_chain_ru.password }}", --force]
+  when: xp2p_chain_ru_tag not in xp2p_chain_portals.stdout
+  changed_when: true
+  no_log: true
+
+- name: Render the egress routing rules outside the watched tree
+  ansible.builtin.copy:
+    dest: /var/tmp/xp2p-egress-rules.json
+    mode: "0600"
+    content: >-
+      {{ {'rules': [
+        {'type': 'field', 'ruleTag': 'egress-peers',
+         'user': xp2p_hub_chain.entries | map(attribute='user') | list, 'outboundTag': 'direct'},
+        {'type': 'field', 'ruleTag': 'egress-ru-blocked',
+         'domain': ['ext:geosite_RU.dat:ru-blocked'], 'outboundTag': 'direct'},
+        {'type': 'field', 'ruleTag': 'egress-ru-domains',
+         'domain': xp2p_hub_chain.egress.ru_domains, 'outboundTag': xp2p_chain_ru_tag},
+        {'type': 'field', 'ruleTag': 'egress-ru-ip',
+         'ip': ['ext:geoip_RU.dat:ru'], 'outboundTag': xp2p_chain_ru_tag}
+      ]} | to_nice_json }}
+
+- name: Install the rule data refresh script and units
+  ansible.builtin.template:
+    src: "{{ item.src }}"
+    dest: "{{ item.dest }}"
+    mode: "{{ item.mode }}"
+  loop:
+    - {src: assets-refresh.sh.j2, dest: /usr/local/sbin/xp2p-assets-refresh, mode: "0755"}
+    - {src: assets-refresh.service.j2, dest: /etc/systemd/system/xp2p-assets-refresh.service, mode: "0644"}
+    - {src: assets-refresh.timer.j2, dest: /etc/systemd/system/xp2p-assets-refresh.timer, mode: "0644"}
+  loop_control:
+    label: "{{ item.dest }}"
+
+- name: Download the rule data files
+  ansible.builtin.command: /usr/local/sbin/xp2p-assets-refresh --no-restart
+  register: xp2p_chain_assets
+  changed_when: "'updated ' in xp2p_chain_assets.stdout"
+
+- name: Schedule the rule data refresh
+  ansible.builtin.systemd_service:
+    name: xp2p-assets-refresh.timer
+    daemon_reload: true
+    enabled: true
+    state: started
+
+- name: Publish the egress routing rules
+  ansible.builtin.copy:
+    src: /var/tmp/xp2p-egress-rules.json
+    dest: /etc/xp2p/config-server/routing.rules.after-xp2p-managed.json
+    remote_src: true
+    unsafe_writes: false
+    mode: "0600"
+  register: xp2p_chain_egress_rules
+
+- name: Restart the server to apply the rules
+  ansible.builtin.command: xp2p server service restart
+  when: xp2p_chain_egress_rules is changed or xp2p_chain_assets is changed
+  changed_when: true

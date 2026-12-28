@@ -21,3 +21,7 @@
   when: item.user not in xp2p_chain_users.stdout
   changed_when: true
   no_log: true
+
+- name: Route Russian destinations through a Russian hub
+  ansible.builtin.include_tasks: egress_ru.yml
+  when: xp2p_hub_chain.egress.ru_via is defined
