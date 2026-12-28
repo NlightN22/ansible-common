@@ -89,6 +89,10 @@
     sleep 5
     xp2p {{ xp2p_member_role }} service status
   changed_when: true
+  # Only a real package change restarts the tunnel; a no-op run must not flap.
+  when: >-
+    xp2p_package_update_openwrt_upgrade is changed or
+    xp2p_package_update_openwrt_release_install is changed
 
 - name: Validate OpenWrt XP2P package update result
   ansible.builtin.raw: |
