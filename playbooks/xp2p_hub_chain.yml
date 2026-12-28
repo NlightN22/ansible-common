@@ -1,0 +1,43 @@
+---
+# Egress hub plus entry hubs that route part of their traffic through it.
+- name: Prepare XP2P chain hubs
+  hosts: "{{ target_group }}"
+  gather_facts: true
+  become: true
+  vars_files:
+    - "{{ infrastructure_vault_file }}"
+    - "{{ xp2p_chain_model_file }}"
+  tasks:
+    - name: Install the package and certificate
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_hub_chain
+        tasks_from: base
+
+- name: Apply the XP2P egress hub
+  hosts: "{{ target_group }}"
+  gather_facts: false
+  become: true
+  vars_files:
+    - "{{ infrastructure_vault_file }}"
+    - "{{ xp2p_chain_model_file }}"
+  tasks:
+    - name: Configure the egress hub
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_hub_chain
+        tasks_from: egress
+      when: inventory_hostname == xp2p_hub_chain.egress.host
+
+- name: Apply the XP2P entry hubs
+  hosts: "{{ target_group }}"
+  gather_facts: false
+  become: true
+  serial: 1
+  vars_files:
+    - "{{ infrastructure_vault_file }}"
+    - "{{ xp2p_chain_model_file }}"
+  tasks:
+    - name: Configure an entry hub
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_hub_chain
+        tasks_from: entry
+      when: inventory_hostname in (xp2p_hub_chain.entries | map(attribute='host') | list)

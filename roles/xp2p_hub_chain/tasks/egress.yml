@@ -1,0 +1,46 @@
+---
+- name: Install the egress server
+  ansible.builtin.command:
+    argv:
+      - xp2p
+      - server
+      - install
+      - --host
+      - "{{ inventory_hostname }}"
+      - --port
+      - "{{ xp2p_hub_chain.egress.port | string }}"
+      - --cert
+      - "/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem"
+      - --key
+      - "/etc/letsencrypt/live/{{ inventory_hostname }}/privkey.pem"
+      - --no-user
+    creates: /etc/xp2p/xp2p-server.toml
+  no_log: true
+
+- name: Keep user subscriptions disabled
+  ansible.builtin.command: xp2p server subscription disable
+  register: xp2p_chain_subscription
+  changed_when: false
+
+- name: Run the egress server
+  ansible.builtin.systemd_service:
+    name: xp2p-server
+    enabled: true
+    state: started
+
+- name: List egress users
+  ansible.builtin.command: xp2p server user list
+  register: xp2p_chain_users
+  changed_when: false
+  no_log: true
+
+- name: Add one egress user per entry hub
+  ansible.builtin.command:
+    argv: [xp2p, server, user, add, --id, "{{ item.user }}", --host, "{{ inventory_hostname }}",
+           --password, "{{ item.password }}", --no-reverse]
+  loop: "{{ xp2p_hub_chain.entries }}"
+  loop_control:
+    label: "{{ item.user }}"
+  when: item.user not in xp2p_chain_users.stdout
+  changed_when: true
+  no_log: true

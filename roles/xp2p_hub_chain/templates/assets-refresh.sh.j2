@@ -1,0 +1,24 @@
+#!/bin/sh
+# Managed by Ansible: refresh Xray rule data files with checksum verification.
+set -eu
+dir=/etc/xp2p/bin
+changed=0
+refresh() {
+  name=$1 url=$2
+  tmp=$(mktemp /var/tmp/xp2p-asset.XXXXXX)
+  sum=$(curl -fsSL --retry 3 --max-time 300 "$url.sha256sum" | awk '{print $1}')
+  if [ -f "$dir/$name" ] && [ "$(sha256sum "$dir/$name" | awk '{print $1}')" = "$sum" ]; then
+    rm -f "$tmp"; return 0
+  fi
+  curl -fsSL --retry 3 --max-time 900 -o "$tmp" "$url"
+  printf '%s  %s\n' "$sum" "$tmp" | sha256sum -c - >/dev/null
+  chmod 0600 "$tmp"
+  mv "$tmp" "$dir/$name"
+  changed=1
+  echo "updated $name"
+}
+{% for asset in xp2p_hub_chain.assets %}
+refresh '{{ asset.name }}' '{{ asset.url }}'
+{% endfor %}
+rm -f "$dir"/.*.dat.tmp-*
+if [ "$changed" = 1 ] && [ "${1:-}" != --no-restart ]; then systemctl restart xp2p-server; fi

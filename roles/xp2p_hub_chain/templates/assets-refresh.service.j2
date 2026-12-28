@@ -1,0 +1,8 @@
+[Unit]
+Description=Refresh XP2P rule data files
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=oneshot
+ExecStart=/usr/local/sbin/xp2p-assets-refresh

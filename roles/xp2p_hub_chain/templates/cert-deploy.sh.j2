@@ -1,0 +1,6 @@
+#!/bin/sh
+# Managed by Ansible: hand the renewed certificate to XP2P and reload nginx.
+set -eu
+live=/etc/letsencrypt/live/{{ inventory_hostname }}
+xp2p server cert set --cert "$live/fullchain.pem" --key "$live/privkey.pem" --force --quiet
+if systemctl is-active --quiet nginx; then systemctl reload nginx; fi

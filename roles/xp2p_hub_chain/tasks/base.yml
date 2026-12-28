@@ -1,0 +1,34 @@
+---
+# Package, certificate and renewal hook shared by egress and entry hubs.
+- name: Check the installed XP2P version
+  ansible.builtin.command: xp2p --version
+  register: xp2p_chain_version
+  changed_when: false
+  failed_when: false
+
+- name: Install the pinned XP2P package
+  when: xp2p_hub_chain.package.version not in xp2p_chain_version.stdout | default('')
+  block:
+    - name: Download the XP2P package
+      ansible.builtin.get_url:
+        url: "{{ xp2p_hub_chain.package.url }}"
+        dest: /var/tmp/xp2p.deb
+        checksum: "sha256:{{ xp2p_hub_chain.package.sha256 }}"
+        mode: "0644"
+
+    - name: Install the XP2P package
+      ansible.builtin.apt:
+        deb: /var/tmp/xp2p.deb
+
+- name: Issue the server certificate
+  ansible.builtin.include_role:
+    name: ansible_common.core.xp2p_apply
+    tasks_from: certificate
+  vars:
+    xp2p_server_certificate_name: "{{ inventory_hostname }}"
+
+- name: Install the certificate renewal hook
+  ansible.builtin.template:
+    src: cert-deploy.sh.j2
+    dest: /etc/letsencrypt/renewal-hooks/deploy/xp2p-server-cert-deploy.sh
+    mode: "0755"
