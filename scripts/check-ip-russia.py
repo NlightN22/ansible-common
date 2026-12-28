@@ -5,6 +5,7 @@ Read-only, stdlib only. Run it ON the host that owns the address:
     ssh root@HOST python3 - < scripts/check-ip-russia.py
 TLS verification is off on purpose: many Russian sites use a national CA.
 """
+import ipaddress
 import json
 import socket
 import ssl
@@ -78,8 +79,20 @@ def tcp(host, port):
         return "FAIL", str(error)[:60]
 
 
+def own_ip():
+    for url in ("https://api.ipify.org", "https://ifconfig.me/ip",
+                "https://checkip.amazonaws.com", "https://ipv4-internet.yandex.net/api/v0/ip"):
+        try:
+            found = fetch(url)[1].decode().strip().strip('"')
+            if ipaddress.ip_address(found).is_global:
+                return found
+        except Exception:
+            continue
+    raise SystemExit("cannot determine the public IP from this host")
+
+
 def main():
-    ip = json.loads(fetch("https://api.ipify.org?format=json")[1])["ip"]
+    ip = own_ip()
     rows = []
     for name, (url, key) in GEO.items():
         try:
