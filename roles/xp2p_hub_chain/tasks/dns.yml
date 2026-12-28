@@ -22,6 +22,7 @@
       ansible.builtin.apt:
         name: dnsmasq-base
         state: present
+        update_cache: true
 
     - name: Render the DNS forwarder configuration and unit
       ansible.builtin.template:
