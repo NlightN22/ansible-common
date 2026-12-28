@@ -23,6 +23,7 @@
 - name: Keep user subscriptions disabled
   ansible.builtin.command: xp2p server subscription disable
   changed_when: false
+  when: not (xp2p_hub_chain.subscriptions | default(false) | bool)
 
 - name: Set the XHTTP transport
   ansible.builtin.script: >-
