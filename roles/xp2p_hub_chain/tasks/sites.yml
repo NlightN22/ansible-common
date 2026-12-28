@@ -1,0 +1,48 @@
+---
+# Publish office networks to selected users through the reverse channel that
+# each site router opens to this hub. The router link is installed separately.
+- name: Read hub users
+  ansible.builtin.command: xp2p server user list
+  register: xp2p_chain_site_users
+  changed_when: false
+  no_log: true
+
+- name: Add missing site router users
+  ansible.builtin.shell: >-
+    xp2p server user add --id {{ item.user | quote }} --host {{ inventory_hostname | quote }}
+    --password "$(cat /proc/sys/kernel/random/uuid)"
+  loop: "{{ xp2p_chain_sites }}"
+  loop_control:
+    label: "{{ item.user }}"
+  when: item.user not in xp2p_chain_site_users.stdout
+  changed_when: true
+  no_log: true
+
+- name: Read redirect rules
+  ansible.builtin.command: xp2p server redirect list
+  register: xp2p_chain_redirects
+  changed_when: false
+
+- name: Redirect site destinations to the site router
+  ansible.builtin.command:
+    argv: >-
+      {{ ['xp2p', 'server', 'redirect', 'add', '--' ~ item.1.type, item.1.value,
+          '--tag', (item.0.user | lower) ~ (inventory_hostname | replace('.', '-')) ~ '.rev',
+          '--access', 'restricted'] + (['--no-routes'] if item.1.type == 'cidr' else [])
+         + (['--allow-user'] | product(xp2p_hub_chain.site_access_users)
+            | map('join', '=') | list) }}
+  loop: >-
+    {%- set out = [] -%}
+    {%- for site in xp2p_chain_sites -%}
+    {%- for value in site.cidrs | default([]) -%}
+    {%- set _ = out.append([site, {'type': 'cidr', 'value': value}]) -%}
+    {%- endfor -%}
+    {%- for value in site.domains | default([]) -%}
+    {%- set _ = out.append([site, {'type': 'domain', 'value': value}]) -%}
+    {%- endfor -%}
+    {%- endfor -%}
+    {{ out }}
+  loop_control:
+    label: "{{ item.1.value }}"
+  when: item.1.value not in xp2p_chain_redirects.stdout
+  changed_when: true

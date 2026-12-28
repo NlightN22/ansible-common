@@ -25,3 +25,10 @@
 - name: Route Russian destinations through a Russian hub
   ansible.builtin.include_tasks: egress_ru.yml
   when: xp2p_hub_chain.egress.ru_via is defined
+
+- name: Publish site networks
+  ansible.builtin.include_tasks: sites.yml
+  vars:
+    xp2p_chain_sites: >-
+      {{ xp2p_hub_chain.sites | default([]) | selectattr('hubs', 'contains', inventory_hostname) | list }}
+  when: xp2p_hub_chain.sites is defined
