@@ -1,0 +1,32 @@
+---
+# Issue a Let's Encrypt certificate (HTTP-01 on port 80); certbot.timer renews it.
+- name: Install certbot
+  ansible.builtin.apt:
+    name: certbot
+    state: present
+    update_cache: true
+
+- name: Issue the server certificate
+  ansible.builtin.command:
+    argv:
+      - certbot
+      - certonly
+      - --standalone
+      - --non-interactive
+      - --agree-tos
+      - --register-unsafely-without-email
+      - --keep-until-expiring
+      - -d
+      - "{{ xp2p_server_certificate_name }}"
+  args:
+    creates: "/etc/letsencrypt/live/{{ xp2p_server_certificate_name }}/fullchain.pem"
+
+- name: Enable automatic renewal
+  ansible.builtin.systemd_service:
+    name: certbot.timer
+    enabled: true
+    state: started
+
+- name: Check that renewal works
+  ansible.builtin.command: certbot renew --dry-run --no-random-sleep-on-renew --cert-name {{ xp2p_server_certificate_name }}
+  changed_when: false

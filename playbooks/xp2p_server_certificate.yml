@@ -1,0 +1,12 @@
+---
+- name: Issue XP2P server certificates
+  hosts: "{{ target_group }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Issue and schedule renewal
+      ansible.builtin.include_role:
+        name: ansible_common.core.xp2p_apply
+        tasks_from: certificate
+      vars:
+        xp2p_server_certificate_name: "{{ inventory_hostname }}"

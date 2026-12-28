@@ -1,0 +1,12 @@
+---
+- name: Bootstrap Linux hosts
+  hosts: "{{ target_group | default('linux') }}"
+  become: true
+
+  roles:
+    - role: ansible_common.core.common
+      vars:
+        common_set_hostname: true
+      tags:
+        - common
+        - bootstrap

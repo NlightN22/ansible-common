@@ -1,0 +1,31 @@
+---
+# Name the host after its inventory name. Proxmox nodes must never be renamed.
+- name: Detect a Proxmox node
+  ansible.builtin.stat:
+    path: /etc/pve
+  register: common_pve
+
+- name: Set the hostname from the inventory name
+  when: not common_pve.stat.exists
+  block:
+    - name: Check for cloud-init
+      ansible.builtin.stat:
+        path: /etc/cloud/cloud.cfg.d
+      register: common_cloud
+
+    - name: Keep cloud-init from restoring the provider hostname
+      ansible.builtin.copy:
+        dest: /etc/cloud/cloud.cfg.d/99-preserve-hostname.cfg
+        content: "preserve_hostname: true\nmanage_etc_hosts: false\n"
+        mode: "0644"
+      when: common_cloud.stat.exists
+
+    - name: Set hostname
+      ansible.builtin.hostname:
+        name: "{{ inventory_hostname_short }}"
+
+    - name: Resolve the hostname locally
+      ansible.builtin.lineinfile:
+        path: /etc/hosts
+        regexp: '^127\.0\.1\.1\s'
+        line: "127.0.1.1 {{ [inventory_hostname, inventory_hostname_short] | unique | join(' ') }}"

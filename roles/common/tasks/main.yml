@@ -14,3 +14,9 @@
   when:
     - timezone is defined
     - ansible_facts.system | default('') == 'Linux'
+
+- name: Set the hostname during bootstrap
+  ansible.builtin.include_tasks: hostname.yml
+  when:
+    - common_set_hostname | default(false) | bool
+    - ansible_facts.system | default('') == 'Linux'
