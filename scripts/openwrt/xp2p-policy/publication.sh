@@ -1,5 +1,7 @@
 #!/bin/sh
-# Scoped fragment publication and the XP2P 0.3.5 runtime-apply workaround.
+# Scoped fragment publication. XP2P >= 0.3.9 applies rule-only snippet changes
+# at runtime (no Xray/TUN restart) and updates Live about 1-3 s later; the
+# restart fallback stays for older clients and failed runtime applies.
 live_matches() {
     jq -e --slurpfile expected "$routing" \
         '.routing.rules[-($expected[0].rules | length):] == $expected[0].rules' "$live" >/dev/null 2>&1
@@ -9,7 +11,7 @@ wait_live() {
     attempts=0
     until live_matches; do
         attempts=$((attempts + 1))
-        [ "$attempts" -lt "${POLICY_VERIFY_ATTEMPTS:-5}" ] || return 1
+        [ "$attempts" -lt "${POLICY_VERIFY_ATTEMPTS:-15}" ] || return 1
         sleep "${POLICY_VERIFY_DELAY:-1}"
     done
 }
