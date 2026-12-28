@@ -22,7 +22,9 @@ restore_intercept_routes() {
   priority="$(uci -q get "network.${rule_section}.priority")" || return 1
   mark="$(uci -q get "network.${rule_section}.mark")" || return 1
   case "$priority" in ''|*[!0-9]*) return 1 ;; esac
-  existing="$(ip -4 rule show priority "$priority")" || return 1
+  # BusyBox ip has no "rule show priority" selector, so filter the full list.
+  rules="$(ip -4 rule show)" || return 1
+  existing="$(printf '%s\n' "$rules" | grep "^$priority:" || true)"
   # Never overwrite a rule at an occupied priority.
   [ -z "$existing" ] || return 0
   input="$(uci -q get "network.${rule_section}.in" || true)"
