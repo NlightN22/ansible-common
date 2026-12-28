@@ -1,5 +1,56 @@
 <!doctype html>
-<html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>{{ xp2p_chain_stub_title }}</title>
-<style>body{font-family:sans-serif;display:grid;place-items:center;min-height:90vh;color:#333;text-align:center}</style></head>
-<body><main><h1>{{ xp2p_chain_stub_title }}</h1><p>{{ xp2p_chain_stub_text }}</p></main></body></html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<title>{{ xp2p_chain_stub_brand }} — Sign in</title>
+<link rel="icon" href="data:,">
+<style>
+*{box-sizing:border-box;margin:0;padding:0}
+body{font-family:system-ui,sans-serif;background:#0b0d12;color:#e8eaf0;min-height:100vh;overflow:hidden}
+.wall{position:fixed;inset:-40px;display:grid;grid-template-columns:repeat(auto-fill,minmax(240px,1fr));gap:18px;filter:blur(7px);opacity:.55}
+.thumb{position:relative;aspect-ratio:16/9;border-radius:10px;overflow:hidden}
+.thumb svg{width:100%;height:100%;display:block}
+.veil{position:fixed;inset:0;background:radial-gradient(ellipse at center,rgba(11,13,18,.55),rgba(11,13,18,.93))}
+main{position:relative;display:grid;place-items:center;min-height:100vh;padding:24px}
+form{width:100%;max-width:360px;background:rgba(21,25,34,.94);border:1px solid #262c3a;border-radius:14px;padding:32px}
+h1{font-size:22px;letter-spacing:.02em}
+p{color:#98a0b3;font-size:14px;margin:6px 0 22px}
+label{display:block;font-size:13px;color:#b6bdcd;margin-bottom:6px}
+input{width:100%;background:#0f121a;border:1px solid #2b3242;border-radius:8px;color:inherit;padding:11px 12px;margin-bottom:16px;font-size:15px}
+button{width:100%;background:#5b6cff;border:0;border-radius:8px;color:#fff;padding:12px;font-size:15px;cursor:pointer}
+.error{background:#3a1a1f;border:1px solid #7c2d38;color:#ffb4bc;border-radius:8px;padding:10px 12px;font-size:13px;margin-bottom:16px}
+small{display:block;color:#6d7486;font-size:12px;margin-top:18px;text-align:center}
+</style>
+</head>
+<body>
+<div class="wall" aria-hidden="true">
+{% for i in range(30) %}
+<div class="thumb"><svg viewBox="0 0 320 180" preserveAspectRatio="xMidYMid slice">
+<rect width="320" height="180" fill="hsl({{ (i * 47) % 360 }},38%,24%)"/>
+<circle cx="{{ 60 + (i * 53) % 220 }}" cy="{{ 40 + (i * 31) % 80 }}" r="{{ 26 + (i * 7) % 30 }}" fill="hsl({{ (i * 47 + 40) % 360 }},55%,55%)"/>
+<path d="M0 180 L{{ 70 + (i * 29) % 90 }} {{ 80 + (i * 13) % 50 }} L190 180 L{{ 220 + (i * 17) % 60 }} {{ 100 + (i * 19) % 40 }} L320 180Z" fill="hsl({{ (i * 47 + 200) % 360 }},30%,16%)"/>
+<rect x="262" y="148" width="48" height="20" rx="4" fill="#000" opacity=".7"/>
+<g transform="translate(160 90)" fill="none" stroke="#fff" stroke-width="5" opacity=".85"><rect x="-18" y="-4" width="36" height="28" rx="4"/><path d="M-11 -4v-9a11 11 0 0 1 22 0v9"/></g>
+</svg></div>
+{% endfor %}
+</div>
+<div class="veil"></div>
+<main>
+<form method="post" action="/login">
+<h1>{{ xp2p_chain_stub_brand }}</h1>
+<p>{{ xp2p_chain_stub_tagline }}. Sign in to watch.</p>
+{% if xp2p_chain_stub_denied | bool %}
+<div class="error" role="alert">Wrong login or password.</div>
+{% endif %}
+<label for="u">Login</label>
+<input id="u" name="login" autocomplete="username" required>
+<label for="p">Password</label>
+<input id="p" name="password" type="password" autocomplete="current-password" required>
+<button type="submit">Sign in</button>
+<small>Access is by invitation only.</small>
+</form>
+</main>
+</body>
+</html>

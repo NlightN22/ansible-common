@@ -1,0 +1,45 @@
+---
+# XHTTP server on a loopback port; nginx owns the public port (see front.yml).
+- name: Install the XHTTP server
+  ansible.builtin.command:
+    argv:
+      - xp2p
+      - server
+      - install
+      - --host
+      - "{{ inventory_hostname }}"
+      - --port
+      - "{{ xp2p_hub_chain.transport.internal_port | string }}"
+      - --profile
+      - vless-xhttp-tls
+      - --cert
+      - "/etc/letsencrypt/live/{{ inventory_hostname }}/fullchain.pem"
+      - --key
+      - "/etc/letsencrypt/live/{{ inventory_hostname }}/privkey.pem"
+      - --no-user
+    creates: /etc/xp2p/xp2p-server.toml
+  no_log: true
+
+- name: Keep user subscriptions disabled
+  ansible.builtin.command: xp2p server subscription disable
+  changed_when: false
+
+- name: Set the XHTTP transport
+  ansible.builtin.script: >-
+    ../../xp2p_server_apply/files/reconcile_xp2p_server_xhttp.py
+    --config /etc/xp2p/xp2p-server.toml
+    --path {{ xp2p_hub_chain.transport.xhttp_path | quote }}
+    --host {{ inventory_hostname | quote }}
+    --mode {{ xp2p_hub_chain.transport.xhttp_mode | quote }}
+  register: xp2p_chain_xhttp
+  changed_when: "'changed=true' in xp2p_chain_xhttp.stdout"
+
+- name: Listen behind nginx
+  ansible.builtin.script: >-
+    reconcile_server_toml.py
+    --config /etc/xp2p/xp2p-server.toml
+    --set listen=127.0.0.1
+    --set public_port={{ xp2p_hub_chain.transport.public_port }}
+  register: xp2p_chain_toml
+  changed_when: "'changed=true' in xp2p_chain_toml.stdout"
+

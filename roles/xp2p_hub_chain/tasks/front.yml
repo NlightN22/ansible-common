@@ -1,0 +1,73 @@
+---
+# Apply server changes, then put nginx with the stub site in front of it.
+- name: Check that the server core is listening
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ xp2p_hub_chain.transport.internal_port }}"
+    timeout: 1
+  register: xp2p_chain_core
+  failed_when: false
+
+# XP2P recompiles Live only when Desired TOML is newer than the compiled artifacts.
+- name: Mark Desired changed after an extension update
+  ansible.builtin.file:
+    path: /etc/xp2p/xp2p-server.toml
+    state: touch
+    modification_time: now
+    access_time: now
+  when: xp2p_chain_extensions | default({}) is changed or xp2p_chain_core.msg is defined
+
+- name: Apply server changes
+  ansible.builtin.systemd_service:
+    name: xp2p-server
+    enabled: true
+    state: "{{ 'restarted' if (xp2p_chain_extensions | default({}) is changed or xp2p_chain_xhttp is changed
+                               or xp2p_chain_toml is changed or xp2p_chain_assets | default({}) is changed
+                               or xp2p_chain_core.failed | default(false) or xp2p_chain_core.msg is defined) else 'started' }}"
+
+- name: Wait for the server core
+  ansible.builtin.wait_for:
+    host: 127.0.0.1
+    port: "{{ xp2p_hub_chain.transport.internal_port }}"
+    timeout: 90
+
+- name: Install nginx
+  ansible.builtin.apt:
+    name: nginx
+    state: present
+
+- name: Publish the stub site
+  ansible.builtin.template:
+    src: stub.html.j2
+    dest: "/var/www/{{ item.file }}"
+    mode: "0644"
+  vars:
+    xp2p_chain_stub_denied: "{{ item.denied }}"
+  loop:
+    - {file: stub.html, denied: false}
+    - {file: denied.html, denied: true}
+  loop_control:
+    label: "{{ item.file }}"
+
+- name: Publish the fronting site
+  ansible.builtin.template:
+    src: nginx.conf.j2
+    dest: /etc/nginx/conf.d/front.conf
+    mode: "0644"
+  register: xp2p_chain_nginx
+
+- name: Remove the default site so port 80 stays free for certbot
+  ansible.builtin.file:
+    path: /etc/nginx/sites-enabled/default
+    state: absent
+  register: xp2p_chain_nginx_default
+
+- name: Check the nginx configuration
+  ansible.builtin.command: nginx -t
+  changed_when: false
+
+- name: Run nginx
+  ansible.builtin.systemd_service:
+    name: nginx
+    enabled: true
+    state: "{{ 'restarted' if (xp2p_chain_nginx is changed or xp2p_chain_nginx_default is changed) else 'started' }}"
