@@ -15,13 +15,16 @@
     state: touch
     modification_time: now
     access_time: now
-  when: xp2p_chain_extensions | default({}) is changed or xp2p_chain_core.msg is defined
+  when: >-
+    xp2p_chain_extensions | default({}) is changed or xp2p_chain_core.msg is defined
+    or xp2p_chain_dns_inbounds | default({}) is changed
 
 - name: Apply server changes
   ansible.builtin.systemd_service:
     name: xp2p-server
     enabled: true
-    state: "{{ 'restarted' if (xp2p_chain_extensions | default({}) is changed or xp2p_chain_xhttp is changed
+    state: "{{ 'restarted' if (xp2p_chain_dns_inbounds | default({}) is changed or
+                               xp2p_chain_extensions | default({}) is changed or xp2p_chain_xhttp is changed
                                or xp2p_chain_toml is changed or xp2p_chain_assets | default({}) is changed
                                or xp2p_chain_core.failed | default(false) or xp2p_chain_core.msg is defined) else 'started' }}"
 

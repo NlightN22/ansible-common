@@ -45,6 +45,9 @@
     enabled: true
     state: "{{ 'restarted' if xp2p_chain_link is changed else 'started' }}"
 
+- name: Prepare split DNS
+  ansible.builtin.include_tasks: dns.yml
+
 - name: Render the routing extensions outside the watched tree
   ansible.builtin.copy:
     dest: "/var/tmp/xp2p-{{ item.name }}"
@@ -53,17 +56,15 @@
   loop:
     - name: outbounds.append.json
       data:
-        outbounds:
-          - tag: egress
-            protocol: socks
-            settings: >-
-              {{ {'servers': [{'address': '127.0.0.1',
-                  'port': xp2p_hub_chain.entry.egress_socks_port | int}]} }}
-          - tag: blocked
-            protocol: blackhole
+        outbounds: >-
+          {{ [{'tag': 'egress', 'protocol': 'socks',
+               'settings': {'servers': [{'address': '127.0.0.1',
+                            'port': xp2p_hub_chain.entry.egress_socks_port | int}]}},
+              {'tag': 'blocked', 'protocol': 'blackhole'}]
+             + xp2p_chain_dns_outbounds | default([]) }}
     - name: routing.rules.after-xp2p-managed.json
       data:
-        rules: "{{ xp2p_hub_chain.routing_rules }}"
+        rules: "{{ xp2p_chain_dns_rules | default([]) + xp2p_hub_chain.routing_rules }}"
   loop_control:
     label: "{{ item.name }}"
   register: xp2p_chain_rendered

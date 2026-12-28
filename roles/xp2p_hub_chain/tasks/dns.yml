@@ -1,0 +1,86 @@
+---
+# Split DNS for hub users: plain DNS from the listed users goes to a local
+# resolver that asks office servers, through the site reverse channel, for
+# office domains. Clients must use unencrypted DNS for this to apply.
+- name: Collect office DNS zones of this hub
+  ansible.builtin.set_fact:
+    xp2p_chain_dns_zones: >-
+      {%- set out = [] -%}
+      {%- for site in xp2p_hub_chain.sites | default([]) if inventory_hostname in site.hubs -%}
+      {%- for zone in site.dns | default([]) -%}
+      {%- set _ = out.append({'domain': zone.domain, 'server': zone.server,
+            'port': 5360 + out | length, 'tag': 'office-dns-' ~ (out | length),
+            'portal': (site.user | lower) ~ (inventory_hostname | replace('.', '-')) ~ '.rev'}) -%}
+      {%- endfor -%}
+      {%- endfor -%}
+      {{ out }}
+
+- name: Configure split DNS
+  when: xp2p_chain_dns_zones | length > 0
+  block:
+    - name: Install the DNS forwarder
+      ansible.builtin.apt:
+        name: dnsmasq-base
+        state: present
+
+    - name: Render the DNS forwarder configuration and unit
+      ansible.builtin.template:
+        src: "{{ item.src }}"
+        dest: "{{ item.dest }}"
+        mode: "0644"
+      loop:
+        - {src: dns.conf.j2, dest: /etc/xp2p-dns.conf}
+        - {src: dns.service.j2, dest: /etc/systemd/system/xp2p-dns.service}
+      register: xp2p_chain_dns_files
+
+    - name: Run the DNS forwarder
+      ansible.builtin.systemd_service:
+        name: xp2p-dns
+        daemon_reload: true
+        enabled: true
+        state: "{{ 'restarted' if xp2p_chain_dns_files is changed else 'started' }}"
+
+    - name: Render the office DNS inbounds outside the watched tree
+      ansible.builtin.copy:
+        dest: /var/tmp/xp2p-inbounds.append.json
+        mode: "0600"
+        content: |
+          {% set inbounds = [] %}
+          {% for zone in xp2p_chain_dns_zones %}
+          {% set _ = inbounds.append({'tag': zone.tag, 'listen': '127.0.0.1', 'port': zone.port,
+                'protocol': 'dokodemo-door',
+                'settings': {'address': zone.server, 'port': 53, 'network': 'tcp,udp'}}) %}
+          {% endfor %}
+          {{ {'inbounds': inbounds} | to_nice_json }}
+
+    - name: Publish the office DNS inbounds
+      ansible.builtin.copy:
+        src: /var/tmp/xp2p-inbounds.append.json
+        dest: /etc/xp2p/config-server/inbounds.append.json
+        remote_src: true
+        unsafe_writes: false
+        mode: "0600"
+      register: xp2p_chain_dns_inbounds
+
+    - name: Prepare DNS outbound and routing rules
+      ansible.builtin.set_fact:
+        xp2p_chain_dns_outbounds:
+          - tag: dns-hijack
+            protocol: freedom
+            settings:
+              redirect: 127.0.0.1:5353
+              finalRules:
+                - action: allow
+                  network: tcp,udp
+                  port: "5353"
+                  ip: [127.0.0.1/32]
+        xp2p_chain_dns_rules: >-
+          {%- set out = [] -%}
+          {%- for zone in xp2p_chain_dns_zones -%}
+          {%- set _ = out.append({'type': 'field', 'ruleTag': zone.tag,
+                'inboundTag': [zone.tag], 'outboundTag': zone.portal}) -%}
+          {%- endfor -%}
+          {%- set _ = out.append({'type': 'field', 'ruleTag': 'dns-hijack',
+                'user': xp2p_hub_chain.site_access_users, 'port': '53',
+                'network': 'tcp,udp', 'outboundTag': 'dns-hijack'}) -%}
+          {{ out }}

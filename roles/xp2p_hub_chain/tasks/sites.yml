@@ -15,6 +15,7 @@
   loop_control:
     label: "{{ item.user }}"
   when: item.user not in xp2p_chain_site_users.stdout
+  register: xp2p_chain_site_new_users
   changed_when: true
   no_log: true
 
@@ -45,4 +46,11 @@
   loop_control:
     label: "{{ item.1.value }}"
   when: item.1.value not in xp2p_chain_redirects.stdout
+  changed_when: true
+  register: xp2p_chain_site_new_redirects
+
+# A live user or redirect change drops the reverse channels until a restart.
+- name: Restart the server after live changes
+  ansible.builtin.command: xp2p server service restart
+  when: xp2p_chain_site_new_users is changed or xp2p_chain_site_new_redirects is changed
   changed_when: true

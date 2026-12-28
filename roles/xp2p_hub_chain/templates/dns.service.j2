@@ -1,0 +1,13 @@
+# Managed by Ansible.
+[Unit]
+Description=Split DNS forwarder for XP2P hub users
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/sbin/dnsmasq --keep-in-foreground --conf-file=/etc/xp2p-dns.conf
+Restart=always
+RestartSec=2
+
+[Install]
+WantedBy=multi-user.target

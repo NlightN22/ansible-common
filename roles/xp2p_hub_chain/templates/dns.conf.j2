@@ -1,0 +1,11 @@
+# Managed by Ansible.
+port=5353
+listen-address=127.0.0.1
+bind-interfaces
+no-resolv
+no-hosts
+server=1.1.1.1
+server=8.8.8.8
+{% for zone in xp2p_chain_dns_zones %}
+server=/{{ zone.domain }}/127.0.0.1#{{ zone.port }}
+{% endfor %}

@@ -23,12 +23,30 @@
   changed_when: true
   no_log: true
 
+- name: Prepare split DNS
+  ansible.builtin.include_tasks: dns.yml
+
+- name: Render the egress outbounds outside the watched tree
+  ansible.builtin.copy:
+    dest: /var/tmp/xp2p-outbounds.append.json
+    mode: "0600"
+    content: "{{ {'outbounds': xp2p_chain_dns_outbounds | default([])} | to_nice_json }}"
+
+- name: Publish the egress outbounds
+  ansible.builtin.copy:
+    src: /var/tmp/xp2p-outbounds.append.json
+    dest: /etc/xp2p/config-server/outbounds.append.json
+    remote_src: true
+    unsafe_writes: false
+    mode: "0600"
+  register: xp2p_chain_egress_outbounds
+
 - name: Render the egress routing rules outside the watched tree
   ansible.builtin.copy:
     dest: /var/tmp/xp2p-egress-rules.json
     mode: "0600"
     content: >-
-      {{ {'rules': [
+      {{ {'rules': xp2p_chain_dns_rules | default([]) + [
         {'type': 'field', 'ruleTag': 'egress-peers',
          'user': xp2p_hub_chain.entries | map(attribute='user') | list, 'outboundTag': 'direct'},
         {'type': 'field', 'ruleTag': 'egress-ru-blocked',
@@ -73,6 +91,8 @@
   register: xp2p_chain_egress_rules
 
 - name: Restart the server to apply the rules
-  ansible.builtin.command: xp2p server service restart
-  when: xp2p_chain_egress_rules is changed or xp2p_chain_assets is changed
+  ansible.builtin.shell: touch /etc/xp2p/xp2p-server.toml && xp2p server service restart
+  when: >-
+    xp2p_chain_egress_rules is changed or xp2p_chain_assets is changed
+    or xp2p_chain_egress_outbounds is changed or xp2p_chain_dns_inbounds | default({}) is changed
   changed_when: true
