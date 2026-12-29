@@ -15,3 +15,7 @@ openwrt_config_backup_keep_per_host: 14
 openwrt_config_backup_scp_legacy_protocol: true
 openwrt_config_backup_sysupgrade_paths:
   - /etc/xp2p
+# Path prefixes left out of the archive: files that are downloaded or installed
+# again after a restore (xp2p rule data and the packaged xray binary).
+openwrt_config_backup_exclude_paths:
+  - /etc/xp2p/bin/

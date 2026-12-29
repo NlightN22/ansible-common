@@ -60,7 +60,11 @@
       ansible.builtin.raw: >-
         umask 077 &&
         rm -f {{ openwrt_config_backup_remote_path | quote }} &&
-        sysupgrade -b {{ openwrt_config_backup_remote_path | quote }} &&
+        sysupgrade -l > {{ (openwrt_config_backup_remote_path ~ '.all') | quote }} &&
+        awk '{% for path in openwrt_config_backup_exclude_paths %}index($0, "{{ path }}") == 1 {next} {% endfor %}{sub("^/", ""); print}'
+        {{ (openwrt_config_backup_remote_path ~ '.all') | quote }} > {{ (openwrt_config_backup_remote_path ~ '.list') | quote }} &&
+        test -s {{ (openwrt_config_backup_remote_path ~ '.list') | quote }} &&
+        tar -C / -czf {{ openwrt_config_backup_remote_path | quote }} -T {{ (openwrt_config_backup_remote_path ~ '.list') | quote }} &&
         test -s {{ openwrt_config_backup_remote_path | quote }}
       changed_when: true
 
@@ -106,7 +110,10 @@
       become: false
   always:
     - name: Remove temporary backup archive from OpenWrt
-      ansible.builtin.raw: "rm -f {{ openwrt_config_backup_remote_path | quote }}"
+      ansible.builtin.raw: >-
+        rm -f {{ openwrt_config_backup_remote_path | quote }}
+        {{ (openwrt_config_backup_remote_path ~ '.all') | quote }}
+        {{ (openwrt_config_backup_remote_path ~ '.list') | quote }}
       changed_when: false
       failed_when: false
 
