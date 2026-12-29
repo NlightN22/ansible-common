@@ -29,7 +29,7 @@
       {{ ['xp2p', 'server', 'redirect', 'add', '--' ~ item.1.type, item.1.value,
           '--tag', (item.0.user | lower) ~ (inventory_hostname | replace('.', '-')) ~ '.rev',
           '--access', 'restricted'] + (['--no-routes'] if item.1.type == 'cidr' else [])
-         + (['--allow-user'] | product(xp2p_hub_chain.site_access_users)
+         + (['--allow-user'] | product(xp2p_hub_chain.site_access_users + item.0.allow_users | default([]))
             | map('join', '=') | list) }}
   loop: >-
     {%- set out = [] -%}
@@ -47,3 +47,41 @@
   when: item.1.value not in xp2p_chain_redirects.stdout
   changed_when: true
 
+# A site's own extra users (for example other site routers) must also reach
+# redirects that already exist. Adding an allowed user again is a no-op.
+- name: Read hub users after adding site routers
+  ansible.builtin.command: xp2p server user list
+  register: xp2p_chain_site_all_users
+  changed_when: false
+  no_log: true
+
+- name: Allow the extra site users on its redirects
+  ansible.builtin.command:
+    argv:
+      - xp2p
+      - server
+      - redirect
+      - access
+      - add-user
+      - "--{{ item.1.type }}"
+      - "{{ item.1.value }}"
+      - --tag
+      - "{{ (item.0.user | lower) ~ (inventory_hostname | replace('.', '-')) ~ '.rev' }}"
+      - --allow-user
+      - "{{ item.2 }}"
+  loop: >-
+    {%- set out = [] -%}
+    {%- for site in xp2p_chain_sites -%}
+    {%- for user in site.allow_users | default([]) if user in xp2p_chain_site_all_users.stdout -%}
+    {%- for value in site.cidrs | default([]) -%}
+    {%- set _ = out.append([site, {'type': 'cidr', 'value': value}, user]) -%}
+    {%- endfor -%}
+    {%- for value in site.domains | default([]) -%}
+    {%- set _ = out.append([site, {'type': 'domain', 'value': value}, user]) -%}
+    {%- endfor -%}
+    {%- endfor -%}
+    {%- endfor -%}
+    {{ out }}
+  loop_control:
+    label: "{{ item.1.value }} {{ item.2 }}"
+  changed_when: false
