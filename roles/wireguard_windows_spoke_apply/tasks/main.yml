@@ -75,24 +75,11 @@
   register: windows_wireguard_spoke_apply
   changed_when: true
 
-# Members with register_dns: false (for example a domain controller) must not
-# publish the tunnel address in DNS. Recreating the tunnel resets the setting.
-- name: Disable DNS registration of the Windows WireGuard spoke interface
-  become: true
-  become_method: runas
-  become_user: System
-  ansible.windows.win_powershell:
-    parameters:
-      Name: "{{ wireguard_windows_tunnel_name }}"
-    script: |
-      param($Name)
-      $ErrorActionPreference = 'Stop'
-      $Ansible.Changed = $false
-      if ((Get-DnsClient -InterfaceAlias $Name).RegisterThisConnectionsAddress) {
-        Set-DnsClient -InterfaceAlias $Name -RegisterThisConnectionsAddress $false
-        $Ansible.Changed = $true
-      }
-  when: not (resolved_wireguard_network.current_member.register_dns | default(true) | bool)
+- name: Apply the member's Windows interface policy
+  ansible.builtin.import_tasks: interface_policy.yml
+  vars:
+    wireguard_windows_policy_member: "{{ resolved_wireguard_network.current_member }}"
+    wireguard_windows_policy_interface: "{{ wireguard_windows_tunnel_name }}"
 
 - name: Check Windows WireGuard spoke runtime state
   ansible.windows.win_shell: |

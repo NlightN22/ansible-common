@@ -110,6 +110,15 @@
   register: windows_wireguard_weakhost
   changed_when: true
 
+- name: Apply the hub's Windows interface policy
+  ansible.builtin.include_role:
+    name: ansible_common.core.wireguard_windows_spoke_apply
+    tasks_from: interface_policy
+  vars:
+    wireguard_windows_policy_member: "{{ resolved_wireguard_network.hub_member }}"
+    wireguard_windows_policy_interface: >-
+      {{ resolved_wireguard_network.hub_member.windows_tunnel_name | default(resolved_wireguard_network.interface_name) }}
+
 - name: Allow ICMP from WireGuard spokes on Windows
   become: true
   become_method: runas

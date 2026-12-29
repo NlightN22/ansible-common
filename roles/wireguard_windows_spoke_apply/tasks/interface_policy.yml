@@ -1,0 +1,24 @@
+---
+# Recreating a tunnel creates a fresh adapter, with IPv6 bound and DNS
+# registration enabled. Members opt out with disable_ipv6 / register_dns.
+- name: Apply DNS registration and IPv6 policy to the Windows WireGuard interface
+  become: true
+  become_method: runas
+  become_user: System
+  ansible.windows.win_powershell:
+    parameters:
+      Name: "{{ wireguard_windows_policy_interface }}"
+      DisableRegistration: "{{ not (wireguard_windows_policy_member.register_dns | default(true) | bool) }}"
+      DisableIpv6: "{{ wireguard_windows_policy_member.disable_ipv6 | default(false) | bool }}"
+    script: |
+      param($Name, [bool]$DisableRegistration, [bool]$DisableIpv6)
+      $ErrorActionPreference = 'Stop'
+      $Ansible.Changed = $false
+      if ($DisableIpv6 -and (Get-NetAdapterBinding -Name $Name -ComponentID ms_tcpip6).Enabled) {
+        Disable-NetAdapterBinding -Name $Name -ComponentID ms_tcpip6 -Confirm:$false
+        $Ansible.Changed = $true
+      }
+      if ($DisableRegistration -and (Get-DnsClient -InterfaceAlias $Name).RegisterThisConnectionsAddress) {
+        Set-DnsClient -InterfaceAlias $Name -RegisterThisConnectionsAddress $false
+        $Ansible.Changed = $true
+      }
