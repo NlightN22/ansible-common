@@ -39,11 +39,43 @@
       changed_when: true
       no_log: true
 
+# The Russian exit opens the reverse channel to every standby egress hub as
+# well, so that hub can return Russian destinations the same way.
+- name: Read the endpoints the client already has
+  ansible.builtin.command: cat /etc/xp2p/xp2p-client.toml
+  register: xp2p_chain_client_toml
+  changed_when: false
+  no_log: true
+
+- name: Link the Russian exit to the standby egress hubs
+  when: inventory_hostname == xp2p_hub_chain.egress.ru_via | default('')
+  block:
+    - name: Issue the standby connection link
+      ansible.builtin.command:
+        argv: [xp2p, server, user, add, --id, "{{ xp2p_chain_entry.user }}", --host, "{{ item }}",
+               --password, "{{ xp2p_chain_entry.password }}", --force, --json]
+      delegate_to: "{{ item }}"
+      loop: >-
+        {{ xp2p_hub_chain.egress.standby_hosts | default([])
+           | reject('in', xp2p_chain_client_toml.stdout) | list }}
+      register: xp2p_chain_standby_links
+      changed_when: true
+      no_log: true
+
+    - name: Add the standby endpoint to the client
+      ansible.builtin.command:
+        argv: [xp2p, client, install, --link, "{{ (item.stdout | from_json).result.link }}",
+               --mode, proxy, --force]
+      loop: "{{ xp2p_chain_standby_links.results }}"
+      register: xp2p_chain_standby
+      changed_when: true
+      no_log: true
+
 - name: Run the XP2P client
   ansible.builtin.systemd_service:
     name: xp2p-client
     enabled: true
-    state: "{{ 'restarted' if xp2p_chain_link is changed else 'started' }}"
+    state: "{{ 'restarted' if (xp2p_chain_link is changed or xp2p_chain_standby | default({}) is changed) else 'started' }}"
 
 - name: Prepare split DNS
   ansible.builtin.include_tasks: dns.yml

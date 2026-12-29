@@ -27,7 +27,9 @@
       ansible.builtin.include_role:
         name: ansible_common.core.xp2p_hub_chain
         tasks_from: egress
-      when: inventory_hostname == xp2p_hub_chain.egress.host
+      when: >-
+        inventory_hostname in
+        [xp2p_hub_chain.egress.host] + xp2p_hub_chain.egress.standby_hosts | default([])
 
 - name: Apply the XP2P entry hubs
   hosts: "{{ target_group }}"
