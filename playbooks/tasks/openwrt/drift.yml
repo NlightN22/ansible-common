@@ -1,0 +1,132 @@
+---
+# Read-only: render the expected state on the control node, collect the router
+# state in one SSH session, and name every difference.
+- name: Load canonical router model
+  ansible.builtin.include_vars:
+    file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+
+- name: Prepare model-owned script coverage
+  ansible.builtin.include_tasks: healthcheck_model_context.yml
+
+- name: Load routing and internet-access models
+  ansible.builtin.include_vars:
+    file: "{{ item }}"
+  loop:
+    - "{{ inventory_env_dir }}/models/three_x_ui/{{ openwrt_router.reconciliation.routing_star_id }}.yml"
+    - "{{ infrastructure_project_dir }}/.cache/internet-access-cidrs/internet_access_default.yml"
+
+- name: Build expected routing fragment
+  ansible.builtin.include_tasks: drift_routing.yml
+
+- name: Build generic transport context
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_transport_failover
+    tasks_from: generic_context
+
+- name: Render transport failover script and service
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_transport_failover
+    tasks_from: context
+
+- name: Render route-control runtime helper
+  ansible.builtin.include_role:
+    name: ansible_common.core.openwrt_route_control
+    tasks_from: runtime_context
+  vars:
+    openwrt_route_control_runtime_rule_section: "{{ openwrt_transport_failover_routing.intercept.rule_section | default('xp2pc_lan_intercept') }}"
+    openwrt_route_control_runtime_route_section: "{{ openwrt_transport_failover_routing.intercept.route_section | default('xp2pc_lan_intercept_default') }}"
+
+- name: Start expected state
+  ansible.builtin.set_fact:
+    openwrt_drift_expected_intercept: >-
+      {{ openwrt_xp2p_three_x_ui_routing.intercept | ansible_common.core.openwrt_drift_expected_intercept(
+           openwrt_xp2p_three_x_ui_wan_deny_routes,
+           openwrt_router.uplinks | selectattr('active') | map(attribute='interface') | first) }}
+    openwrt_drift_retired: >-
+      {{ (openwrt_router.reconciliation.absent_files | default([]))
+         + (openwrt_router.reconciliation.retired_services | default([]) | map('regex_replace', '^', '/usr/local/sbin/') | list)
+         + (openwrt_router.reconciliation.retired_services | default([]) | map('regex_replace', '^', '/etc/init.d/') | list) }}
+
+- name: Initialize expected files and services
+  ansible.builtin.set_fact:
+    openwrt_drift_files: {}
+    openwrt_drift_services: []
+
+- name: Add guard files
+  ansible.builtin.set_fact:
+    openwrt_drift_files: "{{ openwrt_drift_files | combine({item.key: {'content': item.value}}) }}"
+  loop: "{{ openwrt_drift_expected_intercept.files | dict2items }}"
+  loop_control:
+    label: "{{ item.key }}"
+
+- name: Add route helper
+  ansible.builtin.set_fact:
+    openwrt_drift_files: >-
+      {{ openwrt_drift_files | combine({openwrt_route_control_runtime_helper_path:
+           {'content': openwrt_route_control_runtime_helper_content, 'mode': '755'}}) }}
+
+- name: Add transport failover script and service
+  ansible.builtin.set_fact:
+    openwrt_drift_files: >-
+      {{ openwrt_drift_files | combine({
+           openwrt_transport_failover_intercept_failover_script_path:
+             {'content': openwrt_transport_failover_intercept_failover_script_content, 'mode': '755'},
+           openwrt_transport_failover_intercept_failover_service_path:
+             {'content': openwrt_transport_failover_intercept_failover_service_content, 'mode': '755'}}) }}
+    openwrt_drift_services: >-
+      {{ openwrt_drift_services
+         + ([openwrt_transport_failover_intercept_failover_service_path]
+            if openwrt_transport_failover_intercept_failover_service_enabled | bool else []) }}
+  when: openwrt_transport_failover_intercept_failover_enabled | bool
+
+- name: Add WireGuard endpoint failover owners
+  ansible.builtin.include_tasks: drift_wireguard.yml
+  loop: "{{ openwrt_health_expected_wireguard_failover_artifacts }}"
+  loop_control:
+    loop_var: reconcile_wireguard_owner
+    label: "{{ reconcile_wireguard_owner.site_id }}"
+
+- name: Collect router state in one read-only session
+  ansible.builtin.raw: "{{ lookup('ansible.builtin.template', collector) }}"
+  vars:
+    collector: "{{ playbook_dir }}/../scripts/openwrt/drift-collect.sh.j2"
+    openwrt_drift_paths: "{{ (openwrt_drift_files.keys() | list) + openwrt_drift_retired }}"
+    openwrt_drift_network_sections: "{{ openwrt_drift_expected_intercept.uci.keys() | select('match', 'network[.]') | list }}"
+    openwrt_drift_routing_dir: "{{ openwrt_xp2p_three_x_ui_routing.remote_config_dir }}"
+    # A forced pty can drop the tail of a large output.
+    ansible_ssh_use_tty: false
+  register: openwrt_drift_collection
+  until: openwrt_drift_collection.stdout is search('@@end')
+  retries: 2
+  delay: 2
+  changed_when: false
+
+- name: Parse collected state
+  ansible.builtin.set_fact:
+    openwrt_drift_observed: "{{ openwrt_drift_collection.stdout | ansible_common.core.openwrt_drift_parse }}"
+
+- name: Compare LAN DNS with the DNS model
+  ansible.builtin.include_tasks: healthcheck_lan_dns.yml
+  vars:
+    openwrt_lan_dns_enforce: false
+    openwrt_lan_dns_collected: "{{ openwrt_drift_observed.dns | join('\n') }}"
+
+- name: Name drift items
+  vars:
+    plan: >-
+      {{ openwrt_reconcile_expected_routing | ansible_common.core.xray_fragment_plan(
+           openwrt_drift_observed.routing,
+           openwrt_xp2p_three_x_ui_transport_candidates | selectattr('type', 'equalto', 'xp2p_xray')
+           | map(attribute='outbound_tag') | select('defined') | list) }}
+  ansible.builtin.set_fact:
+    openwrt_drift_items: >-
+      {{ {'files': openwrt_drift_files, 'absent_files': openwrt_drift_retired,
+          'services': openwrt_drift_services, 'uci': openwrt_drift_expected_intercept.uci}
+           | ansible_common.core.openwrt_drift_compare(openwrt_drift_observed)
+         + (['xray managed routing fragment differs'] if plan.file_changed else [])
+         + (['xray runtime routing differs'] if plan.runtime_changed else [])
+         + ([openwrt_lan_dns_drift] if openwrt_lan_dns_drift else []) }}
+
+- name: Report drift
+  ansible.builtin.debug:
+    msg: "{{ openwrt_drift_items if openwrt_drift_items else 'no drift' }}"

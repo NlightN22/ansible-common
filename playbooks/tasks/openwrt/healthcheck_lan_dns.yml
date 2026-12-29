@@ -42,13 +42,15 @@
     echo "running=$(sed -n 's/^dhcp-option=lan,6,//p' /var/etc/dnsmasq.conf.* 2>/dev/null)"
   register: openwrt_lan_dns_live
   changed_when: false
+  when: openwrt_lan_dns_collected is not defined
 
 - name: Compare LAN DNS settings with the DNS model
   vars:
+    openwrt_lan_dns_text: "{{ openwrt_lan_dns_collected if openwrt_lan_dns_collected is defined else openwrt_lan_dns_live.stdout }}"
     live_options: >-
-      {{ (openwrt_lan_dns_live.stdout | regex_search('options=([^\r\n]*)', '\1') | first).split() }}
+      {{ (openwrt_lan_dns_text | regex_search('options=([^\r\n]*)', '\1') | first).split() }}
     live_servers: >-
-      {{ (openwrt_lan_dns_live.stdout | regex_search('servers=([^\r\n]*)', '\1') | first).split() }}
+      {{ (openwrt_lan_dns_text | regex_search('servers=([^\r\n]*)', '\1') | first).split() }}
     live_dns: >-
       {{ live_options | select('match', '6,') | map('regex_replace', '^6,', '')
          | join(',') }}
@@ -56,7 +58,7 @@
       {{ (openwrt_lan_dns_expected | first | default([])) | join(',') }}
     # Committed UCI is not proof: dnsmasq may not have been restarted.
     running_dns: >-
-      {{ openwrt_lan_dns_live.stdout | regex_search('running=([^\r\n]*)', '\1') | first }}
+      {{ openwrt_lan_dns_text | regex_search('running=([^\r\n]*)', '\1') | first }}
     forward_drift: |-
       {% set drift = [] %}
       {% for forward in openwrt_lan_dns_expected_forwards %}

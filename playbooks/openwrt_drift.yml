@@ -1,0 +1,38 @@
+---
+# Report-only drift detection for model-managed OpenWrt routers.
+- name: Report uncommitted model changes
+  hosts: localhost
+  gather_facts: false
+  tasks:
+    - name: Read the model checkout state
+      ansible.builtin.command:
+        cmd: git -C {{ (inventory_env_dir | mandatory) | quote }} status --porcelain -- models
+      register: openwrt_drift_checkout
+      changed_when: false
+
+    - name: Warn that uncommitted models are used
+      ansible.builtin.debug:
+        msg: "Expected state includes uncommitted changes: {{ openwrt_drift_checkout.stdout_lines }}"
+      when: openwrt_drift_checkout.stdout_lines | length > 0
+
+- name: Resolve only the explicitly selected managed routers
+  ansible.builtin.import_playbook: resolve_management_access.yml
+  vars:
+    management_resolver_scope: "openwrt:&{{ target_group | mandatory }}"
+
+- name: Compare routers with their models without changing them
+  hosts: "{{ (management_resolver_runtime_group | default('resolved_management')) ~ '_openwrt:&' ~ (target_group | mandatory) }}"
+  gather_facts: false
+  vars_files:
+    - "{{ infrastructure_vault_file | default('vars/empty.yml') }}"
+  vars:
+    openwrt_health_wireguard_model_files: "{{ query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/wireguard/*.yml') }}"
+    openwrt_health_transport_model_files: "{{ query('ansible.builtin.fileglob', inventory_env_dir ~ '/models/transports/*.yml') }}"
+  tasks:
+    - name: Read model opt-in
+      ansible.builtin.include_vars:
+        file: "{{ inventory_env_dir }}/models/openwrt/{{ inventory_hostname }}.yml"
+
+    - name: Detect drift
+      ansible.builtin.include_tasks: tasks/openwrt/drift.yml
+      when: openwrt_router.reconciliation.enabled | default(false) | bool

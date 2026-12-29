@@ -1,0 +1,5 @@
+---
+- name: Render expected routing from the model
+  ansible.builtin.include_role:
+    name: ansible_common.core.three_x_ui_openwrt_routing
+    tasks_from: routing_expected

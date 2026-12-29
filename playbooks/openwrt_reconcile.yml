@@ -82,6 +82,16 @@
       vars:
         xp2p_dat_refresh_model: "{{ dict(id=three_x_ui_star.id, remote_dat_dir=openwrt_xp2p_three_x_ui_routing.remote_dat_dir, dat_files=openwrt_xp2p_three_x_ui_routing.dat_files) }}"
 
+    - name: Detect drift before any mutation
+      ansible.builtin.include_tasks: tasks/openwrt/drift.yml
+      when: openwrt_reconcile_only_on_drift | default(false) | bool
+
+    - name: Leave a converged router untouched
+      ansible.builtin.meta: end_host
+      when:
+        - openwrt_reconcile_only_on_drift | default(false) | bool
+        - openwrt_drift_items | length == 0
+
     - name: Check management and endpoint escape paths without mutation
       ansible.builtin.raw: |
         set -eu

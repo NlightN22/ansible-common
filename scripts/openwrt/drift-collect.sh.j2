@@ -1,0 +1,39 @@
+# Read-only OpenWrt state collector: one SSH session, checksums instead of content.
+set -u
+echo '@@files'
+for path in {% for p in openwrt_drift_paths %}{{ p | quote }} {% endfor %}; do
+  if [ -f "$path" ]; then
+    sum="$(printf '%s' "$(cat "$path")" | sha256sum | cut -d' ' -f1)"
+    mode=0
+    for bits in 700:-rwx------ 755:-rwxr-xr-x 644:-rw-r--r-- 600:-rw-------; do
+      case "$(ls -ld "$path")" in "${bits#*:}"*) mode="${bits%%:*}" ;; esac
+    done
+    echo "F $path $sum $mode"
+  else
+    echo "F $path absent 0"
+  fi
+done
+echo '@@services'
+for service in {% for s in openwrt_drift_services %}{{ s | quote }} {% endfor %}; do
+  enabled=0; running=0
+  if [ -x "$service" ]; then
+    "$service" enabled >/dev/null 2>&1 && enabled=1
+    "$service" running >/dev/null 2>&1 && running=1
+  fi
+  echo "S $service $enabled $running"
+done
+echo '@@uci'
+uci -q show firewall
+# Only the owned network sections: the full config holds private keys.
+for section in {% for s in openwrt_drift_network_sections %}{{ s | quote }} {% endfor %}; do
+  uci -q show "$section"
+done
+echo '@@routing'
+jq -Mcn --slurpfile managed '{{ openwrt_drift_routing_dir }}/routing.rules.after-xp2p-managed.json' \
+  --slurpfile live /etc/xp2p/.state/live/config-client/xray.json \
+  '{managed: $managed[0], runtime: $live[0].routing}' || echo '{"managed": {}, "runtime": {}}'
+echo '@@dns'
+echo "options=$(uci -q get dhcp.lan.dhcp_option)"
+echo "servers=$(uci -q get dhcp.@dnsmasq[0].server)"
+echo "running=$(sed -n 's/^dhcp-option=lan,6,//p' /var/etc/dnsmasq.conf.* 2>/dev/null)"
+echo '@@end'
