@@ -65,6 +65,23 @@
     state: absent
   register: xp2p_chain_nginx_default
 
+# Every proxied stream costs nginx two connections; the Debian default of 768
+# drops new streams as soon as a few site routers share a hub.
+- name: Raise the nginx connection limit
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^\s*worker_connections\s'
+    line: "\tworker_connections 16384;"
+  register: xp2p_chain_nginx_connections
+
+- name: Raise the nginx open file limit
+  ansible.builtin.lineinfile:
+    path: /etc/nginx/nginx.conf
+    regexp: '^worker_rlimit_nofile\s'
+    insertafter: '^worker_processes\s'
+    line: "worker_rlimit_nofile 65536;"
+  register: xp2p_chain_nginx_files
+
 - name: Check the nginx configuration
   ansible.builtin.command: nginx -t
   changed_when: false
@@ -73,4 +90,5 @@
   ansible.builtin.systemd_service:
     name: nginx
     enabled: true
-    state: "{{ 'restarted' if (xp2p_chain_nginx is changed or xp2p_chain_nginx_default is changed) else 'started' }}"
+    state: "{{ 'restarted' if (xp2p_chain_nginx is changed or xp2p_chain_nginx_default is changed
+                               or xp2p_chain_nginx_connections is changed or xp2p_chain_nginx_files is changed) else 'started' }}"
