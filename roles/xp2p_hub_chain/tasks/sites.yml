@@ -23,13 +23,21 @@
   register: xp2p_chain_redirects
   changed_when: false
 
+# Hand-added users exist on some hubs only; allow those this hub knows.
+- name: Read hub users before allowing access
+  ansible.builtin.command: xp2p server user list
+  register: xp2p_chain_access_users
+  changed_when: false
+  no_log: true
+
 - name: Redirect site destinations to the site router
   ansible.builtin.command:
     argv: >-
       {{ ['xp2p', 'server', 'redirect', 'add', '--' ~ item.1.type, item.1.value,
           '--tag', (item.0.user | lower) ~ (inventory_hostname | replace('.', '-')) ~ '.rev',
           '--access', 'restricted'] + (['--no-routes'] if item.1.type == 'cidr' else [])
-         + (['--allow-user'] | product(xp2p_hub_chain.site_access_users + item.0.allow_users | default([]))
+         + (['--allow-user'] | product((xp2p_hub_chain.site_access_users + item.0.allow_users | default([]))
+                                      | select('in', xp2p_chain_access_users.stdout))
             | map('join', '=') | list) }}
   loop: >-
     {%- set out = [] -%}
