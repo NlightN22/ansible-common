@@ -96,6 +96,20 @@
   register: windows_wireguard_apply
   changed_when: true
 
+- name: Enable weak host behavior for Windows WireGuard interface
+  become: true
+  become_method: runas
+  become_user: System
+  ansible.windows.win_shell: |
+    $ErrorActionPreference = 'Stop'
+    Set-NetIPInterface `
+      -InterfaceAlias '{{ resolved_wireguard_network.hub_member.windows_tunnel_name | default(resolved_wireguard_network.interface_name) }}' `
+      -AddressFamily IPv4 `
+      -WeakHostReceive Enabled `
+      -WeakHostSend Enabled
+  register: windows_wireguard_weakhost
+  changed_when: true
+
 - name: Allow ICMP from WireGuard spokes on Windows
   become: true
   become_method: runas
@@ -116,20 +130,6 @@
   register: windows_wireguard_firewall
   changed_when: true
   when: resolved_wireguard_network.network_cidr is defined
-
-- name: Enable weak host behavior for Windows WireGuard interface
-  become: true
-  become_method: runas
-  become_user: System
-  ansible.windows.win_shell: |
-    $ErrorActionPreference = 'Stop'
-    Set-NetIPInterface `
-      -InterfaceAlias '{{ resolved_wireguard_network.hub_member.windows_tunnel_name | default(resolved_wireguard_network.interface_name) }}' `
-      -AddressFamily IPv4 `
-      -WeakHostReceive Enabled `
-      -WeakHostSend Enabled
-  register: windows_wireguard_weakhost
-  changed_when: true
 
 - name: Check Windows WireGuard runtime state
   ansible.windows.win_shell: |
