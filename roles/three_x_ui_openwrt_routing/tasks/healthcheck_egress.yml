@@ -8,12 +8,19 @@
     {% set expected_host = inventory_hostname if check.expected_public_ip_host | default("") == "self" else check.expected_public_ip_host | default("") %}
     expected_egress_ip='{{ check.expected_public_ip | default((((management_generated_model.management_discovered | default({})).get(expected_host, {}).public.current_public_ip) | default(hostvars[expected_host].current_public_ip | default(""))) if expected_host | length > 0 else "") }}'
     expected_country='{{ check.expected_country | default("") | upper }}'
+    # Failover may legitimately use any transport declared for this router.
+    accepted_egress_ips="$(printf '%s\n' "$expected_egress_ip" {% for ip in check.accepted_public_ips | default([]) %}'{{ ip }}' {% endfor %})"
     forbidden_egress_ips="$(printf '%s\n' {% for ip in check.forbidden_public_ips | default([]) %}'{{ ip }}' {% endfor %}{% for host in check.forbidden_public_ip_hosts | default([]) %}{% set resolved_host = inventory_hostname if host == "self" else host %}'{{ ((management_generated_model.management_discovered | default({})).get(resolved_host, {}).public.current_public_ip) | default(hostvars[resolved_host].current_public_ip | default("")) }}' {% endfor %} | sed '/^$/d' | sort -u)"
     test_name='{{ check.name | default(check.url) }}'
     test_url='{{ check.url }}'
     {% if check.expected_status | default(0) | int > 0 %}
-    actual_http_status="$(curl --socks5-hostname 127.0.0.1:{{ openwrt_xp2p_three_x_ui_routing.socks_port | int }} \
-      -sS -L --connect-timeout 8 --max-time 30 -o /dev/null -w '%{http_code}' "$test_url" || true)"
+    # A transport switch drops connections for a short while; retry before failing.
+    for attempt in 1 2 3; do
+      actual_http_status="$(curl --socks5-hostname 127.0.0.1:{{ openwrt_xp2p_three_x_ui_routing.socks_port | int }} \
+        -sS -L --connect-timeout 8 --max-time 30 -o /dev/null -w '%{http_code}' "$test_url" || true)"
+      [ "$actual_http_status" = '{{ check.expected_status }}' ] && break
+      [ "$attempt" = 3 ] || sleep 10
+    done
     if [ "$actual_http_status" != '{{ check.expected_status }}' ]; then
       echo "SOCKS_HTTP_STATUS_MISMATCH check=$test_name url=$test_url expected={{ check.expected_status }} actual=${actual_http_status:-<empty>}"
       exit 1
@@ -30,14 +37,14 @@
       if [ -n "$actual_egress_ip" ]; then
         break
       fi
-      sleep 2
+      sleep 10
     done
     if [ -z "$actual_egress_ip" ]; then
       [ -z "$actual_egress_error" ] || printf '%s\n' "$actual_egress_error"
       echo "SOCKS_EGRESS_IP_EMPTY check=$test_name url=$test_url"
       exit 1
     fi
-    if [ -n "$expected_egress_ip" ] && [ "$actual_egress_ip" != "$expected_egress_ip" ]; then
+    if [ -n "$expected_egress_ip" ] && ! printf '%s\n' "$accepted_egress_ips" | grep -Fxq "$actual_egress_ip"; then
       echo "SOCKS_EGRESS_IP_MISMATCH check=$test_name url=$test_url expected=$expected_egress_ip actual=${actual_egress_ip:-<empty>}"
       exit 1
     fi

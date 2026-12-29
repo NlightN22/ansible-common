@@ -103,6 +103,12 @@
             'name': item.id,
             'url': item.url,
             'expected_public_ip': item.expected_public_ip | default(''),
+            'accepted_public_ips': openwrt_xp2p_three_x_ui_transport_candidates
+              | map(attribute='probes', default=[]) | flatten
+              | selectattr('type', 'equalto', 'socks_http')
+              | selectattr('url', 'equalto', item.url)
+              | map(attribute='expected_public_ip', default='')
+              | select | unique | list,
             'expected_status': item.expected_status | default(0),
             'destination_ipv4': item.destination_ipv4 | default([])
           }]

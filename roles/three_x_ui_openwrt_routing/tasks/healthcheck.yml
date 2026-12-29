@@ -164,6 +164,8 @@
     {% set expected_host = inventory_hostname if check.expected_public_ip_host | default("") == "self" else check.expected_public_ip_host | default("") %}
     expected_egress_ip='{{ check.expected_public_ip | default((((management_generated_model.management_discovered | default({})).get(expected_host, {}).public.current_public_ip) | default(hostvars[expected_host].current_public_ip | default(""))) if expected_host | length > 0 else "") }}'
     expected_country='{{ check.expected_country | default("") | upper }}'
+    # Failover may legitimately use any transport declared for this router.
+    accepted_egress_ips="$(printf '%s\n' "$expected_egress_ip" {% for ip in check.accepted_public_ips | default([]) %}'{{ ip }}' {% endfor %})"
     forbidden_egress_ips="$(printf '%s\n' {% for ip in check.forbidden_public_ips | default([]) %}'{{ ip }}' {% endfor %}{% for host in check.forbidden_public_ip_hosts | default([]) %}{% set resolved_host = inventory_hostname if host == "self" else host %}'{{ ((management_generated_model.management_discovered | default({})).get(resolved_host, {}).public.current_public_ip) | default(hostvars[resolved_host].current_public_ip | default("")) }}' {% endfor %} | sed '/^$/d' | sort -u)"
     test_name='{{ check.name | default(check.url) }}'
     test_url='{{ check.url }}'
@@ -193,7 +195,7 @@
       echo "LAN_PROBE_EGRESS_IP_EMPTY check=$test_name url=$test_url"
       exit 1
     fi
-    if [ -n "$expected_egress_ip" ] && [ "$actual_egress_ip" != "$expected_egress_ip" ]; then
+    if [ -n "$expected_egress_ip" ] && ! printf '%s\n' "$accepted_egress_ips" | grep -Fxq "$actual_egress_ip"; then
       echo "LAN_PROBE_EGRESS_IP_MISMATCH check=$test_name url=$test_url expected=$expected_egress_ip actual=${actual_egress_ip:-<empty>}"
       exit 1
     fi
