@@ -1,4 +1,12 @@
 # Managed by Ansible. TLS front: the XHTTP path goes to Xray, everything else gets the stub.
+{% if xp2p_hub_chain.transport.upstream_keepalive | default(0) | int > 0 %}
+# Reuse idle connections to Xray instead of a new TLS handshake per stream.
+upstream xp2p_core {
+    server 127.0.0.1:{{ xp2p_hub_chain.transport.internal_port }};
+    keepalive {{ xp2p_hub_chain.transport.upstream_keepalive | int }};
+}
+
+{% endif %}
 server {
     listen 443 ssl http2;
     server_name {{ inventory_hostname }};
@@ -12,7 +20,11 @@ server {
         grpc_set_header Host $host;
         grpc_read_timeout 1h;
         grpc_send_timeout 1h;
+{% if xp2p_hub_chain.transport.upstream_keepalive | default(0) | int > 0 %}
+        grpc_pass grpcs://xp2p_core;
+{% else %}
         grpc_pass grpcs://127.0.0.1:{{ xp2p_hub_chain.transport.internal_port }};
+{% endif %}
     }
 
     root /var/www;
