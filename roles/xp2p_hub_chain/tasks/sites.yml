@@ -55,15 +55,16 @@
   when: item.1.value not in xp2p_chain_redirects.stdout
   changed_when: true
 
-# A site's own extra users (for example other site routers) must also reach
-# redirects that already exist. Adding an allowed user again is a no-op.
+# Users added to the model later (the common access list and a site's own extra
+# users) must also reach redirects that already exist. Adding an allowed user
+# again is a no-op.
 - name: Read hub users after adding site routers
   ansible.builtin.command: xp2p server user list
   register: xp2p_chain_site_all_users
   changed_when: false
   no_log: true
 
-- name: Allow the extra site users on its redirects
+- name: Allow the modeled users on existing redirects
   ansible.builtin.command:
     argv:
       - xp2p
@@ -80,7 +81,8 @@
   loop: >-
     {%- set out = [] -%}
     {%- for site in xp2p_chain_sites -%}
-    {%- for user in site.allow_users | default([]) if user in xp2p_chain_site_all_users.stdout -%}
+    {%- for user in xp2p_hub_chain.site_access_users + site.allow_users | default([])
+           if user in xp2p_chain_site_all_users.stdout -%}
     {%- for value in site.cidrs | default([]) -%}
     {%- set _ = out.append([site, {'type': 'cidr', 'value': value}, user]) -%}
     {%- endfor -%}
