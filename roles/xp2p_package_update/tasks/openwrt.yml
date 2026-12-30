@@ -16,7 +16,7 @@
     backup_root='{{ xp2p_package_update_backup_root }}'
     backup_dir="$backup_root/{{ inventory_hostname }}-$(date +%Y%m%dT%H%M%S%z)"
     mkdir -p "$backup_dir"
-    if [ -d /etc/xp2p ]; then cp -a /etc/xp2p "$backup_dir/xp2p"; fi
+    if [ -d /etc/xp2p ]; then cp -a /etc/xp2p "$backup_dir/xp2p"; rm -rf "$backup_dir/xp2p/bin"; fi
     opkg list-installed xp2p > "$backup_dir/opkg-installed-xp2p.txt" 2>&1 || true
     xp2p --version > "$backup_dir/xp2p-version.txt" 2>&1 || true
     xp2p {{ xp2p_member_role }} state > "$backup_dir/xp2p-{{ xp2p_member_role }}-state.txt" 2>&1 || true

@@ -17,7 +17,7 @@
     current_version="$(xp2p --version 2>&1 | tr -d '\r' | tail -n 1 || true)"
     service_was_active=false
     if systemctl is-active --quiet "xp2p-${role}.service"; then service_was_active=true; fi
-    if [ -d /etc/xp2p ]; then cp -a /etc/xp2p "$backup_dir/xp2p"; fi
+    if [ -d /etc/xp2p ]; then cp -a /etc/xp2p "$backup_dir/xp2p"; rm -rf "$backup_dir/xp2p/bin"; fi
     if [ -x /usr/bin/xp2p ]; then cp -a /usr/bin/xp2p "$backup_dir/xp2p.bin"; fi
     dpkg -l xp2p > "$backup_dir/dpkg-xp2p.txt" 2>&1 || true
     xp2p "$role" state > "$backup_dir/xp2p-${role}-state.txt" 2>&1 || true
